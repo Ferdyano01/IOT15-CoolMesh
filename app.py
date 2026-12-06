@@ -1,198 +1,270 @@
 import csv
+import hmac
 import io
+import ipaddress
 import json
 import math
-import random
+import os
+import secrets
 import socket
+import ssl
 import struct
 import threading
 import time
 from collections import deque
 from datetime import datetime
+
 from flask import Flask, Response, jsonify, request
+from dotenv import load_dotenv
+
+load_dotenv(os.path.join(os.path.dirname(__file__), ".env"))
+
+
+def load_config(environ=None):
+    env = os.environ if environ is None else environ
+    config = {}
+    for name in ("API_TOKEN", "UI_TOKEN"):
+        value = env.get("COOLMESH_" + name, "")
+        if len(value) < 32 or not value.isascii() or any(c.isspace() for c in value):
+            raise RuntimeError(f"COOLMESH_{name} wajib berupa token acak ASCII minimal 32 karakter")
+        config[name] = value
+    if hmac.compare_digest(config["API_TOKEN"], config["UI_TOKEN"]):
+        raise RuntimeError("Token perangkat dan browser harus berbeda")
+    config["HOST"] = env.get("COOLMESH_HOST", "127.0.0.1")
+    config["PORT"] = int(env.get("COOLMESH_PORT", "5000"))
+    config["TLS_CERT"] = env.get("COOLMESH_TLS_CERT", "")
+    config["TLS_KEY"] = env.get("COOLMESH_TLS_KEY", "")
+    if bool(config["TLS_CERT"]) != bool(config["TLS_KEY"]):
+        raise RuntimeError("COOLMESH_TLS_CERT dan COOLMESH_TLS_KEY harus diisi bersama")
+    try:
+        loopback = ipaddress.ip_address(config["HOST"]).is_loopback
+    except ValueError:
+        loopback = config["HOST"] == "localhost"
+    if not loopback and not config["TLS_CERT"]:
+        raise RuntimeError("Akses LAN memerlukan sertifikat HTTPS dan private key")
+    enabled = env.get("COOLMESH_MQTT_ENABLED", "false").lower()
+    if enabled not in ("true", "false", "1", "0"):
+        raise RuntimeError("COOLMESH_MQTT_ENABLED harus true atau false")
+    config["MQTT_ENABLED"] = enabled in ("true", "1")
+    config["MQTT_PORT"] = int(env.get("COOLMESH_MQTT_PORT", "8883"))
+    for name in ("HOST", "USERNAME", "PASSWORD", "CA", "TOPIC_PREFIX"):
+        config["MQTT_" + name] = env.get("COOLMESH_MQTT_" + name, "")
+    if config["MQTT_ENABLED"]:
+        if not all(config["MQTT_" + name] for name in ("HOST", "USERNAME", "PASSWORD", "CA", "TOPIC_PREFIX")):
+            raise RuntimeError("MQTT memerlukan host, username, password, CA, dan TOPIC_PREFIX khusus proyek")
+        topic = config["MQTT_TOPIC_PREFIX"]
+        if (len(topic.encode("utf-8")) > 256 or any(c in topic for c in "+#\x00")
+                or any(c.isspace() for c in topic) or any(not p for p in topic.split("/"))
+                or len(topic.split("/")) < 2 or topic.lower() in ("coolmesh/ui", "coolmesh/test", "test/test")):
+            raise RuntimeError("Gunakan topic prefix khusus instalasi, misalnya iot15/coolmesh/acak")
+    if not 1 <= config["PORT"] <= 65535 or not 1 <= config["MQTT_PORT"] <= 65535:
+        raise RuntimeError("Port tidak valid")
+    return config
+
 
 app = Flask(__name__)
-
-MQTT_BROKER = "broker.hivemq.com"
-MQTT_PORT = 1883
-MQTT_TELEMETRY_TOPIC = "coolmesh/ui/telemetry"
-MQTT_CONTROL_TOPIC = "coolmesh/ui/control"
-
+app.config.update(load_config(), MAX_CONTENT_LENGTH=16384)
+STALE_SECONDS = 15
+COMMAND_TTL = 30
+MAX_PACKET_BYTES = 16384
+MAX_COMMAND_ID = (1 << 64) - 1
 state_lock = threading.RLock()
 history = deque(maxlen=40)
+demo_history = deque(maxlen=40)
 events = deque(maxlen=30)
 
-system_state = {
-    "node": "EDGE_01",
-    "temp": 25.0,
-    "hum": 60.0,
-    "door": 0,
-    "limit": 28.0,
-    "relay": 0,
-    "fan_override": False,
-    "alarm": 0,
-    "muted": 0,
-    "heap": 215000,
-    "cpu_mhz": 80,
-    "rssi": -55,
-    "mesh_online": 0,
-    "source": "Menunggu Gateway...",
-    "last_updated": "--:--:--",
-    "last_rx_epoch": 0.0,
-    "door_opened_epoch": None,
-    "mqtt_connected": False,
-    "sim_mode": False,
-    "sim_scenario": "normal",
-    "packet_count": 0,
-}
 
-control_state = {
-    "fan_override": False,
-    "mute": False,
-}
+def empty_state():
+    return {
+        "node": "EDGE_01", "temp": None, "hum": None, "door": None,
+        "limit": None, "relay": None, "fan_override": None, "alarm": None,
+        "muted": None, "heap": None, "cpu_mhz": None, "rssi": None,
+        "sensor_ok": None, "mesh_online": None, "command_ack": None,
+        "source": "Menunggu Gateway...", "last_updated": "--:--:--",
+        "last_rx_epoch": None, "last_rx_monotonic": None,
+        "door_opened_monotonic": None, "packet_count": 0,
+    }
 
-mqtt_send_queue = deque()
+
+system_state = empty_state()
+demo_state = empty_state()
+sim_mode = False
+sim_scenario = "normal"
+mqtt_connected = False
+pending_command = None
+pending_deadline = None
+last_command_id = 0
 
 
 def log_event(level, message):
-    ts = datetime.now().strftime("%H:%M:%S")
     with state_lock:
-        events.appendleft({"time": ts, "level": level, "message": message})
+        events.appendleft({"time": datetime.now().strftime("%H:%M:%S"), "level": level, "message": message})
 
 
 def _num(value):
-    """Ubah nilai apa pun menjadi float yang valid (bukan NaN / Infinity)."""
-    v = float(value)
-    if not math.isfinite(v):
+    if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+        raise ValueError("nilai numerik diperlukan")
+    result = float(value)
+    if not math.isfinite(result):
         raise ValueError("nilai tidak berhingga")
-    return v
+    return result
 
 
-def _int(value):
-    return int(_num(value))
+def _integer(value, minimum, maximum):
+    result = _num(value)
+    if not result.is_integer() or not minimum <= result <= maximum:
+        raise ValueError("integer di luar rentang")
+    return int(result)
 
 
-def apply_telemetry(payload, source_name="HTTP"):
+def _flag(value):
+    if type(value) is bool:
+        return value
+    if type(value) is int and value in (0, 1):
+        return bool(value)
+    if isinstance(value, str) and value in ("0", "1", "true", "false"):
+        return value in ("1", "true")
+    raise ValueError("flag harus boolean atau 0/1")
+
+
+def _command_id(value):
+    if (not isinstance(value, str) or not value.isascii() or not value.isdecimal()
+            or len(value) > 20 or (len(value) > 1 and value.startswith("0"))):
+        raise ValueError("command_ack harus string desimal uint64")
+    result = int(value)
+    if result > MAX_COMMAND_ID:
+        raise ValueError("command_ack di luar rentang")
+    return result
+
+
+def validate_telemetry(payload):
     if not isinstance(payload, dict):
         raise ValueError("payload harus berupa objek")
+    data = dict(payload)
+    for alias, canonical in (("temperature", "temp"), ("humidity", "hum"), ("node_id", "node")):
+        if alias in data:
+            if canonical in data and data[alias] != data[canonical]:
+                raise ValueError("alias bertentangan")
+            data[canonical] = data.pop(alias)
+    allowed = {"node", "temp", "hum", "sensor_ok", "mesh_online", "door", "limit",
+               "relay", "alarm", "muted", "fan_override", "cpu_mhz", "heap", "rssi", "command_ack"}
+    if data.keys() - allowed or "temp" not in data or "hum" not in data:
+        raise ValueError("field telemetry tidak valid")
+    if data.get("node", "EDGE_01") != "EDGE_01":
+        raise ValueError("node tidak dikenal")
+    sensor_ok = _flag(data["sensor_ok"]) if "sensor_ok" in data else True
+    if not sensor_ok:
+        if data["temp"] is not None or data["hum"] is not None:
+            raise ValueError("sensor gagal harus mengirim null")
+        temp = hum = None
+    else:
+        temp, hum = _num(data["temp"]), _num(data["hum"])
+        if not -40 <= temp <= 80 or not 0 <= hum <= 100:
+            raise ValueError("pembacaan DHT22 di luar rentang")
+    result = {key: None for key in allowed}
+    result.update(node="EDGE_01", temp=temp, hum=hum, sensor_ok=sensor_ok)
+    if "limit" in data:
+        result["limit"] = _num(data["limit"])
+    for key in ("mesh_online", "fan_override", "door", "relay", "alarm", "muted"):
+        if key in data:
+            value = _flag(data[key])
+            result[key] = value if key in ("mesh_online", "fan_override") else int(value)
+    for key, lo, hi in (("cpu_mhz", 1, 1000), ("heap", 0, 0xFFFFFFFF), ("rssi", -127, 0)):
+        if key in data and not (key == "cpu_mhz" and data[key] is None):
+            result[key] = _integer(data[key], lo, hi)
+    if "command_ack" in data:
+        _command_id(data["command_ack"])
+        result["command_ack"] = data["command_ack"]
+    return result
 
-    now = time.time()
-    ts_str = datetime.now().strftime("%H:%M:%S")
 
+def _pending_locked():
+    global pending_command, pending_deadline
+    if pending_command is not None and time.monotonic() >= pending_deadline:
+        pending_command = pending_deadline = None
+        log_event("warn", "Perintah kedaluwarsa tanpa konfirmasi Gateway.")
+    return pending_command
+
+
+def apply_telemetry(payload, source_name="HTTP", *, demo=False):
+    global pending_command, pending_deadline, last_command_id
+    parsed = validate_telemetry(payload)
     with state_lock:
-        prev_door = system_state["door"]
-        prev_alarm = system_state["alarm"]
-        prev_relay = system_state["relay"]
-        prev_limit = system_state["limit"]
-
-        # Semua nilai diparse dulu. Jika ada yang tidak valid, state tidak berubah.
-        temp = _num(payload.get("temp", payload.get("temperature", system_state["temp"])))
-        hum = _num(payload.get("hum", payload.get("humidity", system_state["hum"])))
-        door = _int(payload.get("door", system_state["door"]))
-        limit = _num(payload.get("limit", system_state["limit"]))
-        relay = _int(payload.get("relay", 1 if (temp > limit or control_state["fan_override"]) else 0))
-        alarm = _int(payload.get("alarm", 1 if (temp > limit) else 0))
-        muted = _int(payload.get("muted", 0))
-        heap = _int(payload.get("heap", system_state["heap"]))
-        cpu_mhz = _int(payload.get("cpu_mhz", 240 if (door == 1 or temp > limit) else 80))
-        rssi = _int(payload.get("rssi", system_state["rssi"]))
-        mesh_online = _int(payload.get("mesh_online", 1))
-        node = str(payload.get("node", payload.get("node_id", "EDGE_01")))[:32]
-
-        if door == 1 and prev_door == 0:
-            system_state["door_opened_epoch"] = now
-            log_event("warn", "Pintu ruang pendingin TERBUKA. Timer masa tenggang 10 detik aktif.")
-        elif door == 0 and prev_door == 1:
-            system_state["door_opened_epoch"] = None
-            log_event("ok", "Pintu ruang pendingin kembali TERTUTUP.")
-        elif door == 1 and system_state["door_opened_epoch"] is None:
-            system_state["door_opened_epoch"] = now
-        elif door == 0:
-            system_state["door_opened_epoch"] = None
-
-        if alarm == 1 and prev_alarm == 0:
-            reason = "Suhu melewati batas" if temp > limit else "Pintu terbuka > 10 detik"
-            log_event("danger", f"ALARM DARURAT AKTIF: {reason}!")
-        elif alarm == 0 and prev_alarm == 1:
-            log_event("ok", "Kondisi darurat berakhir, sistem kembali AMAN.")
-
-        if relay != prev_relay:
-            log_event("info", f"Relay kipas berubah menjadi {'ON' if relay else 'OFF'}.")
-
-        if abs(limit - prev_limit) > 0.05:
-            log_event("info", f"Batas suhu diperbarui menjadi {limit:.1f} °C.")
-
-        system_state.update({
-            "node": node,
-            "temp": round(temp, 2),
-            "hum": round(hum, 2),
-            "door": door,
-            "limit": round(limit, 1),
-            "relay": relay,
-            "alarm": alarm,
-            "muted": muted,
-            "heap": heap,
-            "cpu_mhz": cpu_mhz,
-            "rssi": rssi,
-            "mesh_online": mesh_online,
-            "source": source_name,
-            "last_updated": ts_str,
-            "last_rx_epoch": now,
-            "packet_count": system_state["packet_count"] + 1,
-        })
-
-        history.append({
-            "time": ts_str,
-            "temp": round(temp, 2),
-            "hum": round(hum, 2),
-            "limit": round(limit, 1),
-            "door": door,
-            "relay": relay,
-            "alarm": alarm,
-        })
+        if demo != sim_mode:
+            return False
+        target, rows = (demo_state, demo_history) if demo else (system_state, history)
+        now = time.monotonic()
+        epoch = time.time()
+        ts = datetime.fromtimestamp(epoch).strftime("%H:%M:%S")
+        if parsed["door"] == 1:
+            if target["door"] != 1 or target["door_opened_monotonic"] is None:
+                target["door_opened_monotonic"] = now
+                log_event("warn", "Pintu TERBUKA. Masa tenggang 10 detik (perkiraan dashboard).")
+        else:
+            if target["door"] == 1 and parsed["door"] == 0:
+                log_event("ok", "Pintu kembali TERTUTUP.")
+            target["door_opened_monotonic"] = None
+        if parsed["sensor_ok"] is False and target["sensor_ok"] is not False:
+            log_event("danger", "Sensor gagal: suhu dan kelembaban tidak tersedia.")
+        elif parsed["sensor_ok"] and target["sensor_ok"] is False:
+            log_event("ok", "Sensor pulih; pembacaan kembali tersedia.")
+        if parsed["alarm"] != target["alarm"] and parsed["alarm"] is not None:
+            log_event("danger" if parsed["alarm"] else "info", ("Simulator" if demo else "Gateway") + " melaporkan alarm " + ("AKTIF." if parsed["alarm"] else "nonaktif."))
+        if parsed["relay"] != target["relay"] and parsed["relay"] is not None:
+            log_event("info", ("Simulator" if demo else "Gateway") + " melaporkan kipas " + ("ON." if parsed["relay"] else "OFF."))
+        if not demo:
+            command = _pending_locked()
+            if parsed["command_ack"] is not None:
+                ack = int(parsed["command_ack"])
+                last_command_id = max(last_command_id, ack)
+                if command is not None and ack >= int(command["command_id"]):
+                    pending_command = pending_deadline = None
+                    log_event("ok", "Gateway mengonfirmasi perintah dashboard.")
+        target.update(parsed, source=source_name, last_updated=ts, last_rx_epoch=epoch,
+                      last_rx_monotonic=now, packet_count=target["packet_count"] + 1)
+        row = dict(parsed, time=ts, epoch=epoch, source=source_name)
+        if parsed["mesh_online"] is False:
+            row["temp"] = row["hum"] = None
+        rows.append(row)
+        return True
 
 
-# --- Klien MQTT 3.1.1 murni Python (tanpa paho-mqtt) ---
+# MQTT 3.1.1, QoS 0. Commands are retried by ID until telemetry acknowledges them.
 def _encode_rem_len(n):
     out = bytearray()
     while True:
         byte = n % 128
         n //= 128
-        if n > 0:
-            byte |= 0x80
-        out.append(byte)
-        if n == 0:
-            break
-    return bytes(out)
+        out.append(byte | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
 
 
-def _encode_str(s):
-    b = s.encode("utf-8")
-    return struct.pack("!H", len(b)) + b
+def _encode_str(value):
+    encoded = value.encode("utf-8")
+    return struct.pack("!H", len(encoded)) + encoded
 
 
 def _build_connect(client_id):
-    vh = _encode_str("MQTT") + b"\x04\x02" + struct.pack("!H", 30)
-    pl = _encode_str(client_id)
-    return b"\x10" + _encode_rem_len(len(vh) + len(pl)) + vh + pl
+    header = _encode_str("MQTT") + b"\x04\xc2" + struct.pack("!H", 30)
+    body = _encode_str(client_id) + _encode_str(app.config["MQTT_USERNAME"]) + _encode_str(app.config["MQTT_PASSWORD"])
+    return b"\x10" + _encode_rem_len(len(header) + len(body)) + header + body
 
 
 def _build_subscribe(packet_id, topic):
-    vh = struct.pack("!H", packet_id)
-    pl = _encode_str(topic) + b"\x00"
-    return b"\x82" + _encode_rem_len(len(vh) + len(pl)) + vh + pl
+    body = struct.pack("!H", packet_id) + _encode_str(topic) + b"\x00"
+    return b"\x82" + _encode_rem_len(len(body)) + body
 
 
 def _build_publish(topic, payload_str):
-    vh = _encode_str(topic)
-    pl = payload_str.encode("utf-8")
-    return b"\x30" + _encode_rem_len(len(vh) + len(pl)) + vh + pl
+    body = _encode_str(topic) + payload_str.encode("utf-8")
+    return b"\x30" + _encode_rem_len(len(body)) + body
 
 
-def _read_exact(sock, n):
+def _read_exact(sock, size):
     buf = bytearray()
-    while len(buf) < n:
-        chunk = sock.recv(n - len(buf))
+    while len(buf) < size:
+        chunk = sock.recv(size - len(buf))
         if not chunk:
             raise ConnectionError("EOF")
         buf.extend(chunk)
@@ -200,146 +272,141 @@ def _read_exact(sock, n):
 
 
 def _read_packet(sock):
-    # Byte pertama boleh timeout (belum ada data yang terbaca, aman diulang).
     first = sock.recv(1)
     if not first:
         raise ConnectionError("EOF")
-
-    # Setelah paket mulai datang, beri waktu cukup agar paket tidak terpotong
-    # oleh timeout 1 detik yang dipakai untuk polling.
     old_timeout = sock.gettimeout()
     sock.settimeout(8)
     try:
-        mult = 1
-        rem_len = 0
-        while True:
-            b = _read_exact(sock, 1)[0]
-            rem_len += (b & 0x7F) * mult
-            if (b & 0x80) == 0:
+        length = 0
+        for index in range(4):
+            byte = _read_exact(sock, 1)[0]
+            length += (byte & 0x7F) * (128 ** index)
+            if length > MAX_PACKET_BYTES:
+                raise ConnectionError("Paket MQTT terlalu besar")
+            if not byte & 0x80:
                 break
-            mult *= 128
-            if mult > 128 ** 3:
-                raise ConnectionError("Remaining length tidak valid")
-        body = _read_exact(sock, rem_len) if rem_len > 0 else b""
+        else:
+            raise ConnectionError("Remaining length tidak valid")
+        try:
+            body = _read_exact(sock, length)
+        except socket.timeout as exc:
+            raise ConnectionError("Paket MQTT terpotong") from exc
+        return first[0] >> 4, first[0], body
+    except socket.timeout as exc:
+        raise ConnectionError("Header MQTT terpotong") from exc
     finally:
         sock.settimeout(old_timeout)
-    return first[0] >> 4, first[0], body
 
 
-def mqtt_worker():
-    client_id = f"CoolMeshDash-{random.randint(10000, 99999)}"
+def mqtt_tls_context():
+    return ssl.create_default_context(cafile=app.config["MQTT_CA"])
+
+
+def mqtt_publish_pending(sock):
+    with state_lock:
+        command = _pending_locked()
+        if sim_mode or command is None:
+            return False
+        sock.sendall(_build_publish(app.config["MQTT_TOPIC_PREFIX"] + "/control", json.dumps(command)))
+        return True
+
+
+def mqtt_receive(flags, body):
+    if flags & 0x06 or len(body) < 2:
+        raise ValueError("Hanya PUBLISH QoS 0 didukung")
+    size = struct.unpack("!H", body[:2])[0]
+    if size == 0 or size + 2 > len(body):
+        raise ValueError("Topic MQTT tidak valid")
+    topic = body[2:2 + size].decode("utf-8")
+    if topic != app.config["MQTT_TOPIC_PREFIX"] + "/telemetry":
+        return False
+    # Retained packets are historical, not proof that the edge is online now.
+    if flags & 1:
+        return False
+    return apply_telemetry(json.loads(body[2 + size:]), "MQTT Live")
+
+
+def mqtt_worker(context):
+    global mqtt_connected
+    if not app.config["MQTT_ENABLED"]:
+        return
+    client_id = "CoolMeshDash-" + secrets.token_hex(6)
     while True:
-        sock = None
         try:
-            sock = socket.create_connection((MQTT_BROKER, MQTT_PORT), timeout=8)
-            sock.sendall(_build_connect(client_id))
-            pkt_type, _, body = _read_packet(sock)
-            if pkt_type != 2 or len(body) < 2 or body[1] != 0:
-                raise ConnectionError("MQTT CONNACK ditolak")
-
-            sock.sendall(_build_subscribe(1, MQTT_TELEMETRY_TOPIC))
+            with socket.create_connection((app.config["MQTT_HOST"], app.config["MQTT_PORT"]), timeout=8) as raw:
+                with context.wrap_socket(raw, server_hostname=app.config["MQTT_HOST"]) as sock:
+                    sock.sendall(_build_connect(client_id))
+                    kind, _, body = _read_packet(sock)
+                    if kind != 2 or body != b"\x00\x00":
+                        raise ConnectionError("CONNACK ditolak")
+                    sock.sendall(_build_subscribe(1, app.config["MQTT_TOPIC_PREFIX"] + "/telemetry"))
+                    kind, _, body = _read_packet(sock)
+                    if kind != 9 or body != b"\x00\x01\x00":
+                        raise ConnectionError("SUBACK ditolak")
+                    with state_lock:
+                        mqtt_connected = True
+                    log_event("info", "MQTT TLS terhubung dengan verifikasi sertifikat.")
+                    sock.settimeout(1)
+                    last_ping = last_reply = time.monotonic()
+                    last_send = 0.0
+                    while True:
+                        now = time.monotonic()
+                        if now - last_reply >= 45:
+                            raise ConnectionError("Broker tidak menjawab keepalive")
+                        if now - last_send >= 2:
+                            mqtt_publish_pending(sock)
+                            last_send = now
+                        if now - last_ping >= 15:
+                            sock.sendall(b"\xc0\x00")
+                            last_ping = now
+                        try:
+                            kind, flags, body = _read_packet(sock)
+                        except socket.timeout:
+                            continue
+                        last_reply = time.monotonic()
+                        if kind == 3:
+                            try:
+                                mqtt_receive(flags, body)
+                            except (TypeError, ValueError, OverflowError):
+                                log_event("warn", "Telemetry MQTT tidak valid ditolak.")
+        except (OSError, ValueError):
             with state_lock:
-                system_state["mqtt_connected"] = True
-            log_event("info", f"Terhubung ke MQTT broker ({MQTT_BROKER}).")
-
-            sock.settimeout(1.0)
-            last_ping = time.time()
-
-            while True:
-                while mqtt_send_queue:
-                    cmd_json = mqtt_send_queue.popleft()
-                    sock.sendall(_build_publish(MQTT_CONTROL_TOPIC, cmd_json))
-
-                if time.time() - last_ping >= 15:
-                    sock.sendall(b"\xC0\x00")
-                    last_ping = time.time()
-
-                try:
-                    pkt_type, flags, body = _read_packet(sock)
-                except socket.timeout:
-                    continue
-
-                if pkt_type == 3 and len(body) >= 2:  # PUBLISH
-                    t_len = struct.unpack("!H", body[:2])[0]
-                    idx = 2 + t_len
-                    qos = (flags >> 1) & 0x03
-                    if qos > 0:
-                        idx += 2
-                    msg_str = body[idx:].decode("utf-8", errors="ignore")
-                    try:
-                        data = json.loads(msg_str)
-                        with state_lock:
-                            sim = system_state["sim_mode"]
-                        if not sim:
-                            apply_telemetry(data, "MQTT Live")
-                    except Exception:
-                        pass
-        except Exception:
-            with state_lock:
-                was_conn = system_state["mqtt_connected"]
-                system_state["mqtt_connected"] = False
-            if was_conn:
-                log_event("warn", "Koneksi MQTT terputus, mencoba hubung ulang...")
+                mqtt_connected = False
+            log_event("warn", "Koneksi MQTT TLS gagal/terputus; mencoba lagi.")
             time.sleep(5)
-        finally:
-            if sock:
-                try:
-                    sock.close()
-                except Exception:
-                    pass
+
+
+def simulator_step(step):
+    with state_lock:
+        if not sim_mode:
+            return
+        limit = 28.0
+        fan = bool(demo_state["fan_override"])
+        if sim_scenario == "overheat":
+            temp, hum, door, alarm = limit + 2.4 + math.sin(step * .5) * .6, 72.0, 0, 1
+        elif sim_scenario == "door":
+            started = demo_state["door_opened_monotonic"]
+            elapsed = time.monotonic() - started if started is not None else 0
+            temp, hum, door, alarm = limit - 1.2, 68.0, 1, int(elapsed >= 10)
+        else:
+            temp, hum, door, alarm = 24.5 + math.sin(step * .4) * 1.3, 61.0, 0, 0
+        apply_telemetry({
+            "node": "EDGE_01", "temp": temp, "hum": hum, "sensor_ok": True,
+            "mesh_online": True, "door": door, "limit": limit,
+            "relay": int(temp > limit or fan), "alarm": alarm,
+            "muted": int(bool(demo_state["muted"]) and alarm == 1),
+            "fan_override": fan, "heap": 214500, "cpu_mhz": 240 if door or alarm else 80,
+            "rssi": -55, "command_ack": "0",
+        }, "Simulator Demo (bukan hardware)", demo=True)
 
 
 def simulator_worker():
     step = 0
     while True:
         time.sleep(2.5)
-        try:
-            with state_lock:
-                sim = system_state["sim_mode"]
-                scen = system_state["sim_scenario"]
-                limit = system_state["limit"]
-                fan_ov = control_state["fan_override"]
-                muted = system_state["muted"]
-                door_start = system_state["door_opened_epoch"]
-
-            if not sim:
-                continue
-
-            step += 1
-            if scen == "overheat":
-                t = limit + 2.4 + math.sin(step * 0.5) * 0.6
-                h = 72.0 + math.cos(step * 0.4) * 2.5
-                door = 0
-                alarm = 1
-            elif scen == "door":
-                t = limit - 1.2 + (step % 4) * 0.4
-                h = 68.0 + (step % 3) * 1.2
-                door = 1
-                elapsed = (time.time() - door_start) if door_start else 0
-                alarm = 1 if elapsed >= 10 else 0
-            else:
-                t = 24.5 + math.sin(step * 0.4) * 1.3
-                h = 61.0 + math.cos(step * 0.35) * 3.0
-                door = 0
-                alarm = 0
-
-            apply_telemetry({
-                "node": "EDGE_01",
-                "temp": round(t, 2),
-                "hum": round(h, 2),
-                "door": door,
-                "limit": limit,
-                "relay": 1 if (t > limit or fan_ov) else 0,
-                "alarm": alarm,
-                "muted": muted if alarm else 0,
-                "heap": 214500 - (step % 7) * 128,
-                "cpu_mhz": 240 if (door == 1 or t > limit) else 80,
-                "rssi": -52 - (step % 5),
-                "mesh_online": 1,
-            }, "Simulator Demo")
-        except Exception:
-            # Simulator tidak boleh berhenti hanya karena satu iterasi gagal.
-            pass
+        step += 1
+        simulator_step(step)
 
 
 HTML_DASHBOARD = r"""<!DOCTYPE html>
@@ -558,14 +625,17 @@ HTML_DASHBOARD = r"""<!DOCTYPE html>
         <p>Monitor ruang pendingin. ESP32 FreeRTOS, painlessMesh, BLE GATT, MQTT dan Blynk.</p>
       </div>
       <div class="tools">
+        <input id="access-token" type="password" placeholder="Token akses browser" aria-label="Token akses browser" autocomplete="off" />
+        <button class="btn" onclick="unlock()">Masuk</button>
+        <button class="btn" onclick="lockDashboard()">Keluar</button>
         <button class="btn" id="btn-sim" onclick="toggleSim()">Mode demo: mati</button>
-        <a class="btn" href="/api/export.csv">Unduh CSV</a>
+        <button class="btn" onclick="downloadCsv()">Unduh CSV</button>
       </div>
     </header>
 
     <div class="chips">
       <span class="chip" id="pill-source">Sumber: menunggu</span>
-      <span class="chip" id="pill-mqtt">MQTT: menghubungkan</span>
+      <span class="chip" id="pill-mqtt">MQTT: belum diketahui</span>
       <span class="chip mono" id="pill-age">Update: --:--:--</span>
       <span class="chip solid mono" id="pill-packets">0 paket</span>
     </div>
@@ -574,7 +644,7 @@ HTML_DASHBOARD = r"""<!DOCTYPE html>
       <div class="stripe"></div>
       <div class="banner-in">
         <div>
-          <div class="banner-title" id="banner-title">Sistem aman</div>
+          <div class="banner-title" id="banner-title">Belum ada data</div>
           <div class="banner-sub" id="banner-sub">Menunggu paket telemetry dari Gateway, atau nyalakan Mode demo untuk simulasi.</div>
         </div>
         <div class="tools">
@@ -588,7 +658,7 @@ HTML_DASHBOARD = r"""<!DOCTYPE html>
       <section class="cell" id="cell-temp">
         <div class="cell-head">
           <span>Suhu ruang</span>
-          <span class="chip mono" id="pill-limit">Batas 28.0 °C</span>
+          <span class="chip mono" id="pill-limit">Batas -- °C</span>
         </div>
         <div class="cell-body">
           <div>
@@ -621,8 +691,8 @@ HTML_DASHBOARD = r"""<!DOCTYPE html>
           </div>
           <div class="cell-body">
             <div>
-              <div class="big" id="val-door">Tertutup</div>
-              <div class="note" id="sub-door">GPIO 33 stabil (LOW ke GND)</div>
+              <div class="big" id="val-door">Belum diketahui</div>
+              <div class="note" id="sub-door">Menunggu laporan perangkat</div>
             </div>
             <div class="seg" id="meter-door"></div>
           </div>
@@ -641,8 +711,8 @@ HTML_DASHBOARD = r"""<!DOCTYPE html>
           </div>
           <div class="cell-body">
             <div>
-              <div class="big" id="val-relay">Kipas mati</div>
-              <div class="note" id="sub-buzzer">Buzzer (GPIO 27): diam</div>
+              <div class="big" id="val-relay">Kipas: --</div>
+              <div class="note" id="sub-buzzer">Buzzer: belum diketahui</div>
             </div>
             <div class="seg" id="meter-relay"></div>
           </div>
@@ -674,7 +744,7 @@ HTML_DASHBOARD = r"""<!DOCTYPE html>
           <div class="topo">
             <div class="node black">
               <strong id="node-name">EDGE_01</strong>
-              <span class="mono" id="node-cpu">CPU: 80 MHz</span>
+              <span class="mono" id="node-cpu">CPU: -- MHz</span>
               <span class="mono" id="node-heap">Heap: -- KB</span>
             </div>
             <div class="join">+</div>
@@ -693,7 +763,7 @@ HTML_DASHBOARD = r"""<!DOCTYPE html>
 
           <div class="scen">
             <b>Uji skenario presentasi</b>
-            <p>Jalankan alur darurat langsung tanpa memanaskan sensor DHT22.</p>
+            <p>Simulasi terisolasi: bukan bukti hardware dan tidak mengirim perintah ke perangkat.</p>
             <div class="row">
               <button class="btn" id="sc-normal" onclick="setScenario('normal')">Normal</button>
               <button class="btn" id="sc-overheat" onclick="setScenario('overheat')">Overheat</button>
@@ -715,13 +785,37 @@ HTML_DASHBOARD = r"""<!DOCTYPE html>
     </section>
 
     <footer class="footer">
-      Kelompok 15 &bull; Ferdyano (2406353723) &bull; Nicholas Edmund Tanaka (2406352986) &bull; David Alexander (2406351592) &bull; Tubagus Daffa
+      Kelompok 15 &bull; Ferdyano (2406353723) &bull; Nicholas Edmund Tanaka (2406352986) &bull; David Alexander (2406351592) &bull; Tubagus Dafa Izza Fariz (2406350122)
     </footer>
   </div>
 
   <script>
     let latestHistory = [];
     const $ = (id) => document.getElementById(id);
+    let accessToken = '';
+    let latestState = null;
+    async function apiFetch(path, options = {}) {
+      const response = await fetch(path, { ...options, headers: {
+        ...options.headers, 'Authorization': 'Bearer ' + accessToken
+      }, cache: 'no-store' });
+      if (!response.ok) throw new Error(response.status === 401 ? 'Token akses tidak valid' : 'HTTP ' + response.status);
+      return response;
+    }
+    function unlock() {
+      accessToken = $('access-token').value;
+      $('access-token').value = '';
+      refreshState();
+    }
+    function lockDashboard() { accessToken = ''; location.reload(); }
+    async function downloadCsv() {
+      try {
+        const response = await apiFetch('/api/export.csv');
+        const url = URL.createObjectURL(await response.blob());
+        const link = document.createElement('a');
+        link.href = url; link.download = 'coolmesh_telemetry.csv'; link.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch (error) { alert(error.message); }
+    }
 
     function esc(v) {
       return String(v).replace(/[&<>"']/g, (c) => (
@@ -745,18 +839,21 @@ HTML_DASHBOARD = r"""<!DOCTYPE html>
 
     async function sendControl(payload) {
       try {
-        await fetch('/api/control', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+        await apiFetch('/api/control', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
         });
-      } catch (e) {
-        console.error(e);
-      }
+      } catch (error) { alert(error.message); }
       refreshState();
     }
 
-    function toggleFan() { sendControl({ fan_override: !$('btn-fan').classList.contains('on') }); }
+    function toggleFan() {
+      if (!latestState) return;
+      const pending = latestState.pending_command;
+      const requested = pending && Object.hasOwn(pending, 'fan_override')
+        ? pending.fan_override : latestState.state.fan_override;
+      sendControl({ fan_override: !requested });
+    }
     function muteAlarm() { sendControl({ mute: true }); }
     function toggleSim() { sendControl({ sim_mode: !$('btn-sim').classList.contains('on') }); }
     function setScenario(scen) { sendControl({ sim_mode: true, sim_scenario: scen }); }
@@ -817,6 +914,16 @@ HTML_DASHBOARD = r"""<!DOCTYPE html>
       const xFor = (i) => pad.l + (items.length === 1 ? cw / 2 : (i / (items.length - 1)) * cw);
       const yTemp = (v) => pad.t + ch - (clamp(v, 0, 50) / 50) * ch;
       const yHum = (v) => pad.t + ch - (clamp(v, 0, 100) / 100) * ch;
+      function trace(key, yFor) {
+        let connected = false;
+        items.forEach((item, index) => {
+          if (!Number.isFinite(item[key])) { connected = false; return; }
+          if (index && item.epoch - items[index - 1].epoch >= 15) connected = false;
+          const x = xFor(index), y = yFor(item[key]);
+          if (connected) ctx.lineTo(x, y); else ctx.moveTo(x, y);
+          connected = true;
+        });
+      }
 
       // Kelembaban: titik-titik tebal
       ctx.save();
@@ -825,44 +932,36 @@ HTML_DASHBOARD = r"""<!DOCTYPE html>
       ctx.setLineDash([2, 7]);
       ctx.lineCap = 'butt';
       ctx.beginPath();
-      items.forEach((d, i) => {
-        const x = xFor(i), y = yHum(d.hum);
-        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-      });
+      trace('hum', yHum);
       ctx.stroke();
       ctx.restore();
 
       // Batas suhu: garis putus-putus + label hitam
       const latestLimit = items[items.length - 1].limit;
-      const yLim = yTemp(latestLimit);
-      ctx.save();
-      ctx.setLineDash([16, 8]);
-      ctx.strokeStyle = '#000';
-      ctx.lineWidth = 3;
-      ctx.beginPath(); ctx.moveTo(pad.l, yLim); ctx.lineTo(W - pad.r, yLim); ctx.stroke();
-      ctx.restore();
-
-      const label = `BATAS ${latestLimit.toFixed(1)}°C`;
-      const lw = ctx.measureText(label).width + 14;
-      const ly = clamp(yLim - 22, pad.t + 2, H - pad.b - 22);
-      ctx.fillStyle = '#000';
-      ctx.fillRect(pad.l + 8, ly, lw, 20);
-      ctx.fillStyle = '#fff';
-      ctx.fillText(label, pad.l + 15, ly + 14);
+      if (Number.isFinite(latestLimit)) {
+        const yLim = yTemp(latestLimit);
+        ctx.save();
+        ctx.setLineDash([16, 8]); ctx.strokeStyle = '#000'; ctx.lineWidth = 3;
+        ctx.beginPath(); trace('limit', yTemp); ctx.stroke();
+        ctx.restore();
+        const label = `BATAS ${latestLimit.toFixed(1)}°C`;
+        const lw = ctx.measureText(label).width + 14;
+        const ly = clamp(yLim - 22, pad.t + 2, H - pad.b - 22);
+        ctx.fillStyle = '#000'; ctx.fillRect(pad.l + 8, ly, lw, 20);
+        ctx.fillStyle = '#fff'; ctx.fillText(label, pad.l + 15, ly + 14);
+      }
 
       // Suhu: garis solid tebal
       ctx.strokeStyle = '#000';
       ctx.lineWidth = 5;
       ctx.lineJoin = 'miter';
       ctx.beginPath();
-      items.forEach((d, i) => {
-        const x = xFor(i), y = yTemp(d.temp);
-        if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
-      });
+      trace('temp', yTemp);
       ctx.stroke();
 
       // Titik persegi: putih = normal, hitam besar = alarm
       items.forEach((d, i) => {
+        if (!Number.isFinite(d.temp)) return;
         const x = xFor(i), y = yTemp(d.temp);
         const s = d.alarm ? 11 : 8;
         ctx.fillStyle = d.alarm ? '#000' : '#fff';
@@ -882,121 +981,106 @@ HTML_DASHBOARD = r"""<!DOCTYPE html>
     }
 
     async function refreshState() {
+      if (!accessToken) return;
       try {
-        const res = await fetch('/api/state');
-        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const res = await apiFetch('/api/state');
         const payload = await res.json();
+        latestState = payload;
         const s = payload.state;
         latestHistory = payload.history || [];
+        const stale = payload.data_status === 'stale';
+        const noData = payload.data_status === 'no_data';
+        const current = !stale && !noData;
+        const sensorFault = current && s.sensor_ok === false;
+        const measured = current && s.sensor_ok === true;
+        const tempValid = measured && Number.isFinite(s.temp);
+        const humValid = measured && Number.isFinite(s.hum);
+        const limitValid = Number.isFinite(s.limit);
+        const over = tempValid && limitValid && s.temp > s.limit;
+        const fmt = (value, digits = 1) => Number.isFinite(value) ? value.toFixed(digits) : '--';
 
-        // Chip status
-        const pillSrc = $('pill-source');
-        pillSrc.textContent = `Sumber: ${s.source}`;
-        pillSrc.className = 'chip' + (s.sim_mode ? ' solid' : '');
-
-        const pillMqtt = $('pill-mqtt');
-        pillMqtt.textContent = s.mqtt_connected ? 'MQTT: terhubung' : 'MQTT: offline, mencoba lagi';
-        pillMqtt.className = 'chip' + (s.mqtt_connected ? ' solid' : '');
-
-        const age = payload.data_age_sec;
-        const stale = !s.sim_mode && age !== null && age > 15;
-        const pillAge = $('pill-age');
-        pillAge.textContent = `Update: ${s.last_updated}` + (stale ? ` (basi ${Math.round(age)} d)` : '');
-        pillAge.className = 'chip mono' + (stale ? ' solid' : '');
+        $('pill-source').textContent = `Sumber: ${s.source}`;
+        $('pill-source').className = 'chip' + (s.sim_mode ? ' solid' : '');
+        $('pill-mqtt').textContent = !payload.mqtt_enabled ? 'MQTT: dinonaktifkan'
+          : (s.mqtt_connected ? 'MQTT: TLS terhubung' : 'MQTT: offline');
+        $('pill-mqtt').className = 'chip' + (s.mqtt_connected ? ' solid' : '');
+        $('pill-age').textContent = `Update: ${s.last_updated}` + (stale ? ' (data basi / mesh offline)' : '');
+        $('pill-age').className = 'chip mono' + (stale ? ' solid' : '');
         $('pill-packets').textContent = `${s.packet_count} paket`;
 
-        // Tombol
-        const btnSim = $('btn-sim');
-        btnSim.textContent = `Mode demo: ${s.sim_mode ? 'nyala' : 'mati'}`;
-        btnSim.classList.toggle('on', !!s.sim_mode);
-
-        const btnFan = $('btn-fan');
-        btnFan.textContent = `Kipas manual: ${payload.fan_override ? 'nyala' : 'mati'}`;
-        btnFan.classList.toggle('on', !!payload.fan_override);
-
-        ['normal', 'overheat', 'door'].forEach((k) => {
-          $('sc-' + k).classList.toggle('on', !!s.sim_mode && s.sim_scenario === k);
+        $('btn-sim').textContent = `Mode demo: ${s.sim_mode ? 'nyala' : 'mati'}`;
+        $('btn-sim').classList.toggle('on', !!s.sim_mode);
+        const fanLabel = current && s.fan_override !== null ? (s.fan_override ? 'nyala' : 'mati') : 'belum diketahui';
+        const pending = payload.pending_command;
+        $('btn-fan').textContent = `Kipas manual: ${fanLabel}` +
+          (pending && Object.hasOwn(pending, 'fan_override') ? ` (menunggu ${pending.fan_override ? 'ON' : 'OFF'})` : '');
+        $('btn-fan').classList.toggle('on', current && s.fan_override === true);
+        $('btn-mute').textContent = pending && pending.mute ? 'Mute: menunggu konfirmasi' : 'Bungkam buzzer';
+        ['normal', 'overheat', 'door'].forEach(k => {
+          $('sc-' + k).classList.toggle('on', s.sim_mode && s.sim_scenario === k);
         });
 
-        // Suhu
-        const diff = s.temp - s.limit;
-        const over = diff > 0;
-        $('val-temp').textContent = s.temp.toFixed(2);
-        $('pill-limit').textContent = `Batas ${s.limit.toFixed(1)} °C`;
-        $('sub-temp').textContent = over
-          ? `+${diff.toFixed(1)} °C melebihi batas BLE`
-          : (s.packet_count === 0 ? 'Belum ada data' : `${diff.toFixed(1)} °C di bawah batas BLE`);
-        $('cell-temp').classList.toggle('inv', over);
-        const tSegs = clamp(Math.round((s.temp / Math.max(1, s.limit * 1.25)) * 20), 1, 20);
-        renderMeter('meter-temp', tSegs, 'on', 20);
+        $('val-temp').textContent = tempValid ? fmt(s.temp, 2) : '--';
+        $('val-hum').textContent = humValid ? fmt(s.hum, 2) : '--';
+        $('pill-limit').textContent = `Batas ${fmt(s.limit)} °C`;
+        $('sub-temp').textContent = sensorFault ? 'Sensor gagal; pembacaan tidak tersedia'
+          : (!current ? 'Belum ada data terkini' : (!limitValid ? 'Batas belum dilaporkan'
+            : `${fmt(s.temp - s.limit)} °C ${over ? 'melebihi' : 'terhadap'} batas BLE`));
+        $('cell-temp').classList.toggle('inv', over || sensorFault);
+        renderMeter('meter-temp', tempValid && limitValid ? clamp(Math.round(s.temp / Math.max(1, s.limit * 1.25) * 20), 0, 20) : 0, 'on', 20);
+        renderMeter('meter-hum', humValid ? clamp(Math.round(s.hum / 10), 0, 10) : 0, 'on', 10);
 
-        // Kelembaban
-        $('val-hum').textContent = s.hum.toFixed(2);
-        renderMeter('meter-hum', clamp(Math.round(s.hum / 10), 1, 10), 'on', 10);
+        const doorKnown = current && s.door !== null;
+        const doorOpen = doorKnown && s.door === 1;
+        const grace = payload.grace_remaining_sec;
+        $('val-door').textContent = !doorKnown ? 'Belum diketahui' : (doorOpen ? 'Terbuka' : 'Tertutup');
+        $('pill-grace').textContent = doorOpen ? `Estimasi sisa ${fmt(grace)} d` : 'Tenggang 10 d';
+        $('sub-door').textContent = !doorKnown ? 'Menunggu laporan perangkat terkini'
+          : (doorOpen ? 'Timer perkiraan dashboard; status alarm mengikuti perangkat.' : 'GPIO 33 LOW ke GND');
+        $('cell-door').classList.toggle('inv', doorOpen && s.alarm === 1);
+        renderMeter('meter-door', !doorKnown ? 0 : (doorOpen ? clamp(Math.round(10 - grace), 0, 10) : 10), 'on', 10);
 
-        // Pintu
-        const doorOpen = s.door === 1;
-        const graceRem = payload.grace_remaining_sec;
-        const doorAlarm = doorOpen && graceRem <= 0;
-        $('val-door').textContent = doorOpen ? 'Terbuka' : 'Tertutup';
-        const pg = $('pill-grace');
-        pg.textContent = doorOpen ? (graceRem > 0 ? `Sisa ${Math.ceil(graceRem)} d` : 'Alarm') : 'Tenggang 10 d';
-        pg.className = 'chip mono' + (doorOpen && graceRem > 0 ? ' hatch' : '');
-        if (doorOpen && graceRem > 0) pg.innerHTML = `<span>${esc(pg.textContent)}</span>`;
-        $('sub-door').textContent = doorOpen
-          ? (graceRem > 0 ? `Tutup dalam ${graceRem.toFixed(1)} detik.` : 'Terbuka lebih dari 10 detik.')
-          : 'GPIO 33 stabil (LOW ke GND)';
-        $('cell-door').classList.toggle('inv', doorAlarm);
-        if (doorOpen) {
-          renderMeter('meter-door', clamp(Math.round(10 - graceRem), 1, 10), doorAlarm ? 'on' : 'hatch', 10);
-        } else {
-          renderMeter('meter-door', 10, 'on', 10);
-        }
-
-        // Relay dan buzzer
-        const relayOn = s.relay === 1;
-        $('val-relay').textContent = relayOn ? 'Kipas nyala' : 'Kipas mati';
+        const relayKnown = current && s.relay !== null;
+        const relayOn = relayKnown && s.relay === 1;
+        $('val-relay').textContent = !relayKnown ? 'Kipas: belum diketahui' : (relayOn ? 'Kipas nyala' : 'Kipas mati');
         $('fan-svg').classList.toggle('spin', relayOn);
         $('cell-relay').classList.toggle('inv', relayOn);
         renderMeter('meter-relay', relayOn ? 10 : 0, 'on', 10);
+        const buzz = !current || s.alarm === null || s.muted === null ? 'belum diketahui'
+          : (s.alarm ? (s.muted ? 'dibungkam' : 'aktif') : 'diam');
+        $('sub-buzzer').textContent = `Buzzer: ${buzz}${s.sim_mode ? ' (simulasi)' : ''}`;
 
-        let buzzText = 'diam';
-        if (s.alarm === 1 && s.muted === 1) buzzText = 'dibungkam (muted)';
-        else if (s.alarm === 1) buzzText = 'berbunyi (GPIO 27 HIGH)';
-        $('sub-buzzer').textContent = `Buzzer: ${buzzText}`;
-
-        // Banner status
-        const banner = $('status-banner');
-        const bTitle = $('banner-title');
-        const bSub = $('banner-sub');
-        if (s.alarm === 1) {
-          banner.className = 'banner danger';
-          bTitle.textContent = s.muted ? 'Darurat, buzzer dibungkam' : 'Darurat: alarm aktif';
-          bSub.textContent = over
-            ? `Suhu (${s.temp.toFixed(1)} °C) melewati batas (${s.limit.toFixed(1)} °C). Kipas pendingin aktif.`
-            : 'Pintu ruang pendingin terbuka melewati batas waktu 10 detik.';
-        } else if (doorOpen) {
+        const banner = $('status-banner'), title = $('banner-title'), sub = $('banner-sub');
+        if (noData || stale) {
           banner.className = 'banner warn';
-          bTitle.textContent = `Pintu terbuka (${Math.max(0, graceRem).toFixed(1)} d)`;
-          bSub.textContent = 'Buzzer berbunyi otomatis jika pintu tidak ditutup dalam 10 detik.';
+          title.textContent = noData ? 'Belum ada data' : 'Data basi / mesh offline';
+          sub.textContent = 'Kondisi aktual tidak diketahui. Periksa Gateway dan mesh; jangan menganggap sistem aman.';
+        } else if (sensorFault) {
+          banner.className = 'banner danger'; title.textContent = 'Sensor gagal';
+          sub.textContent = 'Suhu/kelembaban tidak tersedia. Kebijakan demo tegangan rendah: alarm dan kipas wajib ON. Periksa laporan aktuator.';
+        } else if (payload.data_status === 'incomplete') {
+          banner.className = 'banner warn'; title.textContent = 'Telemetry belum lengkap';
+          sub.textContent = 'Nilai yang tidak dilaporkan tetap tidak diketahui; tunggu paket lengkap dari firmware.';
+        } else if (s.alarm === 1) {
+          banner.className = 'banner danger'; title.textContent = s.muted ? 'Darurat, buzzer dibungkam' : 'Darurat: alarm aktif';
+          sub.textContent = over ? `Suhu ${fmt(s.temp)} °C melewati batas ${fmt(s.limit)} °C.` : 'Alarm dilaporkan perangkat. Periksa pintu dan kondisi sensor.';
+        } else if (over) {
+          banner.className = 'banner danger'; title.textContent = 'Suhu melewati batas';
+          sub.textContent = 'Alarm belum dilaporkan aktif. Periksa perangkat; kondisi ini tidak aman.';
+        } else if (doorOpen) {
+          banner.className = 'banner warn'; title.textContent = 'Pintu terbuka';
+          sub.textContent = `Perkiraan tenggang tersisa ${fmt(grace)} detik. Status alarm mengikuti perangkat.`;
         } else {
-          banner.className = 'banner';
-          bTitle.textContent = 'Sistem aman';
-          bSub.textContent = s.packet_count === 0
-            ? 'Menunggu paket telemetry dari Gateway, atau nyalakan Mode demo untuk simulasi.'
-            : `Suhu ruang pendingin stabil (${s.temp.toFixed(1)} °C), pintu tertutup, sistem normal.`;
+          banner.className = 'banner'; title.textContent = 'Sistem aman';
+          sub.textContent = `Laporan terkini: ${fmt(s.temp)} °C, pintu tertutup, alarm nonaktif.`;
         }
-        // Tombol di dalam banner ikut state aktif
-        $('btn-fan').classList.toggle('on', !!payload.fan_override);
-
-        // Topologi
+        if (s.sim_mode) sub.textContent += ' SIMULASI — bukan bukti hardware.';
         $('node-name').textContent = s.node;
-        $('node-cpu').textContent = `CPU: ${s.cpu_mhz} MHz`;
-        $('node-heap').textContent = `Heap: ${(s.heap / 1024).toFixed(1)} KB`;
-        $('node-rssi').textContent = `RSSI: ${s.rssi} dBm`;
-        const pMesh = $('pill-mesh');
-        pMesh.textContent = s.mesh_online ? 'Mesh: online' : 'Mesh: menunggu';
-        pMesh.className = 'chip' + (s.mesh_online ? ' solid' : '');
+        $('node-cpu').textContent = `CPU: ${current ? fmt(s.cpu_mhz, 0) : '--'} MHz`;
+        $('node-heap').textContent = `Heap: ${current && s.heap !== null ? fmt(s.heap / 1024) : '--'} KB`;
+        $('node-rssi').textContent = `RSSI: ${current ? fmt(s.rssi, 0) : '--'} dBm`;
+        $('pill-mesh').textContent = current && s.mesh_online === true ? 'Mesh: online' : 'Mesh: tidak terkonfirmasi';
+        $('pill-mesh').className = 'chip' + (current && s.mesh_online === true ? ' solid' : '');
 
         // Log
         const evs = payload.events || [];
@@ -1010,10 +1094,26 @@ HTML_DASHBOARD = r"""<!DOCTYPE html>
 
         drawChart(latestHistory);
       } catch (e) {
-        console.error(e);
-        const pillAge = $('pill-age');
-        pillAge.textContent = 'Server dashboard tidak terjangkau';
-        pillAge.className = 'chip solid mono';
+        latestState = null;
+        $('pill-age').textContent = e.message;
+        $('pill-age').className = 'chip solid mono';
+        $('status-banner').className = 'banner warn';
+        $('banner-title').textContent = 'Status tidak terkonfirmasi';
+        $('banner-sub').textContent = 'Masukkan token browser yang valid dan periksa koneksi dashboard.';
+        ['val-temp', 'val-hum'].forEach(id => $(id).textContent = '--');
+        $('val-relay').textContent = 'Kipas: belum diketahui';
+        $('fan-svg').classList.remove('spin');
+        $('val-door').textContent = 'Belum diketahui';
+        $('sub-door').textContent = 'Menunggu laporan perangkat terkini';
+        $('sub-buzzer').textContent = 'Buzzer: belum diketahui';
+        $('sub-temp').textContent = 'Belum ada data terkini';
+        $('btn-fan').textContent = 'Kipas manual: belum diketahui';
+        $('btn-fan').classList.remove('on');
+        $('pill-mesh').textContent = 'Mesh: tidak terkonfirmasi';
+        $('node-cpu').textContent = 'CPU: -- MHz';
+        $('node-heap').textContent = 'Heap: -- KB';
+        $('node-rssi').textContent = 'RSSI: -- dBm';
+        ['temp', 'hum', 'door', 'relay'].forEach(key => renderMeter('meter-' + key, 0, 'on', key === 'temp' ? 20 : 10));
       }
     }
 
@@ -1026,6 +1126,28 @@ HTML_DASHBOARD = r"""<!DOCTYPE html>
 """
 
 
+@app.before_request
+def authenticate():
+    if request.path == "/" and request.method == "GET":
+        return None
+    device = request.path in ("/api/telemetry", "/data", "/update")
+    expected = app.config["API_TOKEN" if device else "UI_TOKEN"]
+    provided = request.headers.get("Authorization", "")
+    if not hmac.compare_digest(provided.encode("utf-8"), ("Bearer " + expected).encode("utf-8")):
+        return jsonify(status="error", message="Token akses diperlukan"), 401
+    return None
+
+
+@app.after_request
+def security_headers(response):
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+    return response
+
+
 @app.route("/", methods=["GET"])
 def index():
     return Response(HTML_DASHBOARD, mimetype="text/html")
@@ -1035,65 +1157,91 @@ def index():
 @app.route("/api/data", methods=["GET"])
 def get_state():
     with state_lock:
-        s = dict(system_state)
-        hist = list(history)
-        ev = list(events)
-        fan_ov = control_state["fan_override"]
+        target = demo_state if sim_mode else system_state
+        s = dict(target)
+        command = _pending_locked()
+        pending = dict(command) if command is not None and not sim_mode else None
+        now = time.monotonic()
+        age = now - s["last_rx_monotonic"] if s["last_rx_monotonic"] is not None else None
+        grace = max(0.0, 10 - (now - s["door_opened_monotonic"])) if s["door_opened_monotonic"] is not None else None
+        if age is None:
+            status = "no_data"
+        elif age >= STALE_SECONDS or s["mesh_online"] is False:
+            status = "stale"
+        elif s["sensor_ok"] is False:
+            status = "sensor_fault"
+        elif any(s[key] is None for key in ("mesh_online", "door", "limit", "relay", "alarm", "muted", "fan_override", "cpu_mhz", "heap", "rssi", "command_ack")):
+            status = "incomplete"
+        elif s["alarm"]:
+            status = "alarm"
+        elif s["temp"] > s["limit"] or s["door"]:
+            status = "warning"
+        else:
+            status = "normal"
+        s.pop("last_rx_monotonic")
+        s.pop("door_opened_monotonic")
+        s.update(sim_mode=sim_mode, sim_scenario=sim_scenario, mqtt_connected=mqtt_connected)
+        return jsonify(state=s, history=list(demo_history if sim_mode else history), events=list(events),
+                       fan_override=s["fan_override"], pending_command=pending,
+                       pending_expires_in_sec=max(0, pending_deadline - now) if pending else None,
+                       grace_remaining_sec=grace, data_age_sec=round(age, 1) if age is not None else None,
+                       data_status=status, mqtt_enabled=app.config["MQTT_ENABLED"])
 
-    now = time.time()
-    grace_rem = 10.0
-    if s["door"] == 1 and s["door_opened_epoch"]:
-        grace_rem = max(0.0, 10.0 - (now - s["door_opened_epoch"]))
 
-    data_age = round(now - s["last_rx_epoch"], 1) if s["last_rx_epoch"] else None
-
-    return jsonify({
-        "state": s,
-        "history": hist,
-        "events": ev,
-        "fan_override": fan_ov,
-        "grace_remaining_sec": round(grace_rem, 1),
-        "data_age_sec": data_age,
-    }), 200
+def validate_control(data):
+    if not isinstance(data, dict) or not data or data.keys() - {"fan_override", "mute", "sim_mode", "sim_scenario"}:
+        raise ValueError("Objek perintah tidak valid")
+    for key in ("fan_override", "mute", "sim_mode"):
+        if key in data and type(data[key]) is not bool:
+            raise ValueError("Nilai perintah harus boolean")
+    if "mute" in data and data["mute"] is not True:
+        raise ValueError("mute hanya menerima true")
+    if "sim_scenario" in data and data["sim_scenario"] not in ("normal", "overheat", "door"):
+        raise ValueError("Skenario tidak dikenal")
+    if ({"sim_mode", "sim_scenario"} & data.keys()) and ({"fan_override", "mute"} & data.keys()):
+        raise ValueError("Pisahkan pergantian mode dari perintah aktuator")
+    return data
 
 
 @app.route("/api/control", methods=["POST"])
 def post_control():
-    data = request.get_json(silent=True)
-    if not isinstance(data, dict):
-        data = {}
-    cmd_to_send = {}
-
-    with state_lock:
-        if "fan_override" in data:
-            control_state["fan_override"] = bool(data["fan_override"])
-            system_state["fan_override"] = control_state["fan_override"]
-            cmd_to_send["fan_override"] = control_state["fan_override"]
-            log_event("info", f"Dashboard mengubah Kipas Manual menjadi {'ON' if control_state['fan_override'] else 'OFF'}.")
-
-        if "mute" in data and data["mute"]:
-            control_state["mute"] = True
-            system_state["muted"] = 1
-            cmd_to_send["mute"] = True
-            log_event("warn", "Perintah Mute Buzzer dikirim dari Dashboard.")
-
-        if "sim_mode" in data:
-            system_state["sim_mode"] = bool(data["sim_mode"])
-            log_event("info", f"Mode Simulasi Demo {'DIAKTIFKAN' if system_state['sim_mode'] else 'DIMATIKAN'}.")
-
-        if "sim_scenario" in data:
-            scen = str(data["sim_scenario"])
-            if scen not in ("normal", "overheat", "door"):
-                scen = "normal"
-            system_state["sim_scenario"] = scen
-            log_event("info", f"Skenario simulasi diubah ke '{scen}'.")
-
-        ctrl_copy = dict(control_state)
-
-    if cmd_to_send:
-        mqtt_send_queue.append(json.dumps(cmd_to_send))
-
-    return jsonify({"status": "ok", "control": ctrl_copy}), 200
+    global sim_mode, sim_scenario, pending_command, pending_deadline, last_command_id
+    try:
+        data = validate_control(request.get_json(silent=True))
+        with state_lock:
+            next_mode = data.get("sim_mode", sim_mode)
+            if "sim_scenario" in data and not next_mode:
+                raise ValueError("Skenario hanya untuk mode demo")
+            device_command = {key: data[key] for key in ("fan_override", "mute") if key in data}
+            if device_command and not next_mode:
+                command = _pending_locked()
+                next_id = max(time.time_ns(), last_command_id + 1)
+                if next_id > MAX_COMMAND_ID:
+                    raise ValueError("Ruang ID perintah habis")
+                merged = dict(command) if command else {}
+                merged.update(device_command, command_id=str(next_id))
+                last_command_id = next_id
+                pending_command = merged
+                pending_deadline = time.monotonic() + COMMAND_TTL
+                log_event("info", "Perintah menunggu konfirmasi Gateway (maksimum 30 detik).")
+            if next_mode != sim_mode:
+                pending_command = pending_deadline = None
+                if next_mode:
+                    demo_state.clear()
+                    demo_state.update(empty_state())
+                    demo_history.clear()
+                sim_mode = next_mode
+                log_event("info", "Mode demo terisolasi " + ("aktif." if sim_mode else "nonaktif."))
+            sim_scenario = data.get("sim_scenario", sim_scenario)
+            if sim_mode:
+                if "fan_override" in device_command:
+                    demo_state["fan_override"] = device_command["fan_override"]
+                if device_command.get("mute"):
+                    demo_state["muted"] = 1
+                simulator_step(0)
+            return jsonify(status="ok", control=dict(pending_command) if pending_command else {}, sim_mode=sim_mode)
+    except (TypeError, ValueError):
+        return jsonify(status="error", message="Perintah tidak valid"), 400
 
 
 @app.route("/api/telemetry", methods=["POST"])
@@ -1102,52 +1250,49 @@ def post_control():
 def receive_telemetry():
     if request.is_json:
         payload = request.get_json(silent=True)
-        if not isinstance(payload, dict):
-            return jsonify({"status": "error", "message": "Payload JSON harus berupa objek"}), 400
     elif request.form:
         payload = request.form.to_dict()
     else:
-        raw = request.get_data(as_text=True).strip()
-        parts = [p.strip() for p in raw.split(",")]
-        if len(parts) == 3:
-            payload = {"node": parts[0], "temp": parts[1], "hum": parts[2]}
-        else:
-            return jsonify({"status": "error", "message": "Format payload tidak dikenali"}), 400
-
+        parts = [part.strip() for part in request.get_data(as_text=True).strip().split(",")]
+        payload = {"node": parts[0], "temp": parts[1], "hum": parts[2]} if len(parts) == 3 else None
     try:
-        apply_telemetry(payload, "HTTP Gateway")
-    except (TypeError, ValueError):
-        return jsonify({"status": "error", "message": "Nilai telemetry tidak valid"}), 400
-
-    with state_lock:
-        resp = {
-            "status": "success",
-            "fan_override": control_state["fan_override"],
-            "mute": control_state["mute"],
-        }
-        control_state["mute"] = False  # Mute bersifat sekali kirim; reset setelah dikirim ke gateway
-
-    return jsonify(resp), 200
+        with state_lock:
+            accepted = apply_telemetry(payload, "HTTP Gateway")
+            response = {"status": "success" if accepted else "ignored_demo"}
+            command = _pending_locked()
+            if accepted and command is not None:
+                response.update(command)
+            return jsonify(response)
+    except (TypeError, ValueError, OverflowError):
+        return jsonify(status="error", message="Nilai telemetry tidak valid"), 400
 
 
 @app.route("/api/export.csv", methods=["GET"])
 def export_csv():
     with state_lock:
-        rows = list(history)
+        rows = list(demo_history if sim_mode else history)
     buf = io.StringIO()
     writer = csv.writer(buf)
-    writer.writerow(["Waktu", "Suhu (C)", "Kelembaban (%)", "Batas BLE (C)", "Pintu", "Relay", "Alarm"])
-    for r in rows:
-        writer.writerow([r["time"], r["temp"], r["hum"], r["limit"], r["door"], r["relay"], r["alarm"]])
-    return Response(
-        buf.getvalue(),
-        mimetype="text/csv",
-        headers={"Content-Disposition": "attachment; filename=coolmesh_telemetry.csv"},
-    )
+    keys = ("time", "temp", "hum", "limit", "door", "relay", "alarm", "sensor_ok", "mesh_online",
+            "fan_override", "muted", "cpu_mhz", "heap", "rssi", "command_ack", "source", "epoch")
+    writer.writerow(["Waktu", "Suhu (C)", "Kelembaban (%)", "Batas BLE (C)", "Pintu", "Relay", "Alarm",
+                     "Sensor OK", "Mesh Online", "Fan Override", "Muted", "CPU MHz", "Heap", "RSSI", "Command Ack", "Sumber", "Epoch"])
+    for row in rows:
+        writer.writerow(row[key] for key in keys)
+    return Response(buf.getvalue(), mimetype="text/csv",
+                    headers={"Content-Disposition": "attachment; filename=coolmesh_telemetry.csv"})
 
 
 if __name__ == "__main__":
-    log_event("info", "Dashboard CoolMesh RTOS dimulai. Menunggu data MQTT atau HTTP Gateway...")
-    threading.Thread(target=mqtt_worker, daemon=True).start()
+    # No broker traffic or threads are started by import (including WSGI imports).
+    tls = None
+    if app.config["TLS_CERT"]:
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.minimum_version = ssl.TLSVersion.TLSv1_2
+        tls.load_cert_chain(app.config["TLS_CERT"], app.config["TLS_KEY"])
+    if app.config["MQTT_ENABLED"]:
+        context = mqtt_tls_context()
+        threading.Thread(target=mqtt_worker, args=(context,), daemon=True).start()
     threading.Thread(target=simulator_worker, daemon=True).start()
-    app.run(host="0.0.0.0", port=5000, debug=False)
+    log_event("info", "Dashboard dimulai; menunggu telemetry autentik atau demo terisolasi.")
+    app.run(host=app.config["HOST"], port=app.config["PORT"], ssl_context=tls, debug=False)

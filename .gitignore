@@ -1,0 +1,10 @@
+.DS_Store
+.venv/
+.pio/
+__pycache__/
+*.pyc
+.env
+.env.*
+!.env.example
+include/secrets.h
+certs/

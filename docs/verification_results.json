@@ -1,0 +1,44 @@
+[
+  {
+    "scope": "Dashboard regression tests",
+    "command": ".venv/bin/python -m unittest discover -s tests -p 'test_dashboard.py' -v",
+    "result": "PASS: 22 tests. Tests run with isolated test configuration and no live broker.",
+    "evidence": "Ran 22 tests in 0.033s\nOK\nCovers sensor faults/recovery, stale/no-data states, Blynk-reported override preservation, pending command merge/ack/expiry, authentication roles, validation atomicity, MQTT framing/TLS configuration, simulator isolation and CSV export."
+  },
+  {
+    "scope": "Firmware control policy (native host)",
+    "command": "clang++ -std=c++11 -Wall -Wextra -Werror -Iinclude tests/test_control_logic.cpp -o /tmp/coolmesh-control-test && /tmp/coolmesh-control-test",
+    "result": "PASS: 14 firmware policy cases. Host test, not a physical ESP32 acceptance test.",
+    "evidence": "PASS: 14 firmware policy cases\nCovers boot/fault/stale fail-safe, sensor/mesh recovery, millis rollover, overheat threshold, door grace/closing/reopening, override safety, sensor range validation, BLE threshold parsing, uint64 command IDs and duplicate/old command rejection."
+  },
+  {
+    "scope": "ESP32 edge and gateway firmware",
+    "command": ".venv/bin/pio run -e edge -e gateway -j 8",
+    "result": "PASS: both environments compile, link, and fit their flash partitions on espressif32 6.12.0 / Arduino-ESP32 2.0.17. Blynk disabled in normal local configuration.",
+    "evidence": "edge SUCCESS: RAM 58,868 / 327,680 bytes; flash 1,571,761 / 3,145,728 bytes.\ngateway SUCCESS: RAM 50,120 / 327,680 bytes; flash 1,002,281 / 1,310,720 bytes.\nUpstream painlessMesh emits an AsyncClient::close(bool) deprecation warning; builds succeed. No hardware upload performed."
+  },
+  {
+    "scope": "Browser and real HTTP endpoint smoke checks",
+    "command": "COOLMESH_PORT=5055 .venv/bin/python app.py; Orca browser login, isolated demo, authenticated loopback fixture and stale-state observation",
+    "result": "PASS: desktop and 390 px mobile rendering; authenticated operator view; no-data, overheat demo, sensor fault and stale-data states. Browser console has no errors; mobile horizontal overflow false.",
+    "evidence": "Actual UI: Belum ada data; Simulator Demo (bukan hardware); Darurat: alarm aktif; Buzzer: aktif (simulasi).\nAuthenticated synthetic fault POST returned 200 {status: success}; browser displayed Sensor gagal, temp --, hum --. After telemetry aged out, displayed Data basi / mesh offline.\nScreenshots: docs/images/qa_demo_desktop.png and docs/images/qa_sensor_fault_mobile.png. Synthetic fixtures only, not physical sensor/cloud verification."
+  },
+  {
+    "scope": "Opt-in Blynk TLS compile and link",
+    "command": ".venv/bin/pio run -e gateway -t clean && PLATFORMIO_BUILD_FLAGS='-DCORE_DEBUG_LEVEL=0 -include tests/blynk_compile_config.h' .venv/bin/pio run -e gateway -j 8",
+    "result": "PASS: Blynk-enabled firmware compiles, links, and fits flash. Compile-only fixture; no real token, cloud session or upload.",
+    "evidence": "gateway SUCCESS: RAM 50,656 / 327,680 bytes; flash 1,022,725 / 1,310,720 bytes (78.0%).\nNormal local gateway configuration was rebuilt successfully afterward, restoring the non-fixture binary. Upstream AsyncTCP deprecation warning remains."
+  },
+  {
+    "scope": "Hardware integration: EDGE node (DHT22 + MC-38 + painlessMesh)",
+    "command": "Upload firmware edge ke ESP32 Node 1 dan pembacaan Serial 115200 baud dengan magnet dekat dan jauh",
+    "result": "PASS (parsial): DHT22 membaca suhu/kelembaban nyata dan kontak pintu MC-38 membedakan status tertutup/terbuka.",
+    "evidence": "Serial EDGE_01 melaporkan suhu ~29.8-30.5 C dan kelembaban ~48.4-48.6%; magnet dekat melaporkan door:0 (3/3 sampel), magnet jauh melaporkan door:1 (3/3 sampel), serta broadcast telemetry JSON pada painlessMesh channel 11."
+  },
+  {
+    "scope": "Hardware integration: GATEWAY node (painlessMesh RX + OLED SSD1306 + mute bypass)",
+    "command": "Upload firmware gateway ke ESP32 Node 2 (channel 11), sambungkan OLED SSD1306 I2C (GPIO21/22), dan uji bypass GPIO14 ke GND OLED",
+    "result": "PASS (parsial): komunikasi dua node mesh -> OLED dan logika mute bypass bekerja; tombol fisik mute, buzzer, dan relay kipas belum selesai dirakit.",
+    "evidence": "OLED menampilkan COOLMESH ONLINE, T:29.8 C H:48.6%, Max:28.0 C, Door:OPEN Fan:ON, ALARM (lihat docs/images/hardware_oled_online.jpg). Bypass GPIO14 ke GND OLED menarik input LOW (muted=1) dan layar berubah menjadi ALARM MUTED."
+  }
+]

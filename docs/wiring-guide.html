@@ -1,0 +1,674 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CoolMesh: panduan rakit dan uji rangkaian</title>
+<style>
+  :root {
+    --paper: #f3f0e7;
+    --card: #fffdf7;
+    --ink: #1d2327;
+    --muted: #5d666c;
+    --line: #d8d1bf;
+    --accent: #0b6e7f;
+    --accent-soft: #dcefee;
+    --pass: #2b8a3e;
+    --pass-soft: #e3f3e2;
+    --warn: #9a5b00;
+    --warn-soft: #fbefd3;
+    --board: #1f252b;
+    --silk: #eef1f3;
+    --mono: ui-monospace, "Cascadia Mono", "SF Mono", Consolas, "Liberation Mono", monospace;
+    --display: Bahnschrift, "DIN Alternate", "Roboto Condensed", "Segoe UI", system-ui, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font: 16px/1.55 "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
+    -webkit-text-size-adjust: 100%;
+  }
+  .wrap { max-width: 1120px; margin: 0 auto; padding: 0 18px 72px; }
+  header { padding: 34px 0 20px; border-bottom: 2px solid var(--ink); }
+  .kicker { margin: 0 0 6px; font: 600 13px/1 var(--mono); letter-spacing: .08em; color: var(--accent); }
+  h1 { margin: 0; font: 700 clamp(28px, 5vw, 44px)/1.08 var(--display); letter-spacing: -.01em; }
+  header p.lead { margin: 12px 0 0; max-width: 62ch; color: var(--muted); }
+  h2 { margin: 44px 0 12px; font: 700 23px/1.2 var(--display); }
+  h3 { margin: 0 0 6px; font: 700 12px/1.2 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  p { margin: 0 0 12px; }
+  a { color: var(--accent); }
+  code, kbd { font-family: var(--mono); font-size: .9em; }
+  code { background: #ebe6d8; padding: 1px 5px; border-radius: 4px; }
+  kbd { display: inline-block; min-width: 1.7em; text-align: center; padding: 1px 6px; border: 1px solid var(--ink); border-bottom-width: 3px; border-radius: 5px; background: #fff; font-weight: 700; }
+  pre { margin: 0 0 12px; padding: 12px 14px; background: var(--board); color: var(--silk); border-radius: 8px; overflow-x: auto; font: 13.5px/1.6 var(--mono); }
+
+  .rules { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin-top: 22px; }
+  .rule { background: var(--card); border: 1px solid var(--line); border-left: 5px solid var(--ink); border-radius: 8px; padding: 12px 14px; }
+  .rule b { display: block; font: 700 16px/1.25 var(--display); margin-bottom: 3px; }
+  .rule span { color: var(--muted); font-size: 14.5px; }
+
+  .bar { display: flex; flex-wrap: wrap; gap: 10px 18px; align-items: center; margin: 14px 0; }
+  .seg { display: inline-flex; align-items: center; gap: 0; border: 1.5px solid var(--ink); border-radius: 9px; overflow: hidden; background: var(--card); }
+  .seg button { appearance: none; border: 0; background: transparent; color: var(--ink); font: 600 15px/1 var(--display); padding: 12px 16px; min-height: 44px; cursor: pointer; }
+  .seg button + button { border-left: 1.5px solid var(--ink); }
+  .seg button[aria-pressed="true"] { background: var(--ink); color: var(--paper); }
+  .seg-label { font: 600 12px/1 var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-right: 8px; }
+  .seg-group { display: inline-flex; align-items: center; }
+
+  .chooser { background: var(--card); border: 2px dashed var(--ink); border-radius: 12px; padding: 26px 20px; text-align: center; }
+  .chooser p { max-width: 52ch; margin: 0 auto 16px; }
+  .chooser .big { display: inline-flex; gap: 12px; flex-wrap: wrap; justify-content: center; }
+  .chooser button { appearance: none; border: 1.5px solid var(--ink); background: var(--ink); color: var(--paper); font: 700 17px/1 var(--display); padding: 16px 22px; border-radius: 10px; cursor: pointer; min-height: 52px; }
+  .chooser button small { display: block; font: 500 12px/1.3 var(--mono); opacity: .75; margin-top: 5px; }
+
+  .work { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+  @media (min-width: 900px) {
+    .work { grid-template-columns: minmax(0, 440px) minmax(0, 1fr); gap: 26px; }
+    .diagram { position: sticky; top: 14px; }
+  }
+  .diagram { margin: 0; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 10px 10px 8px; }
+  .diagram svg { display: block; width: 100%; height: auto; max-height: 78vh; }
+  .diagram figcaption { font-size: 12.5px; line-height: 1.45; color: var(--muted); padding: 6px 4px 2px; border-top: 1px solid var(--line); margin-top: 6px; }
+
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 20px 20px 16px; }
+  .step-no { font: 700 12px/1 var(--mono); letter-spacing: .1em; color: var(--accent); margin-bottom: 8px; }
+  .card h2 { margin: 0 0 10px; font-size: 27px; }
+  .card .intro { color: var(--ink); }
+  .block { margin-top: 16px; }
+  .wires { list-style: none; margin: 0; padding: 0; border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+  .wires li { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto minmax(0, 1fr); gap: 10px; align-items: center; padding: 10px 12px; font-size: 15px; }
+  .wires li + li { border-top: 1px solid var(--line); }
+  .wires .dot { width: 14px; height: 14px; border-radius: 50%; border: 2px solid #fff; box-shadow: 0 0 0 1px rgba(0,0,0,.35); }
+  .wires .to { color: var(--muted); font-size: 13px; }
+  .wires b { font-weight: 650; }
+  .wires .pin { font: 700 15px/1.2 var(--mono); }
+  .wires .hint { display: block; font: 500 11.5px/1.3 var(--mono); color: var(--muted); margin-top: 2px; }
+  .none { color: var(--muted); font-size: 15px; margin: 0; }
+  .pass { background: var(--pass-soft); border-left: 5px solid var(--pass); border-radius: 8px; padding: 10px 14px; }
+  .pass h3 { color: var(--pass); }
+  .pass p { margin: 0; }
+  .fail ul { margin: 0; padding-left: 20px; }
+  .fail li { margin-bottom: 6px; }
+  .warnbox { background: var(--warn-soft); border-left: 5px solid var(--warn); border-radius: 8px; padding: 10px 14px; margin-top: 16px; font-size: 15px; }
+  .warnbox b { color: var(--warn); }
+
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
+  .check { display: inline-flex; align-items: center; gap: 10px; font: 650 15px/1.2 var(--display); cursor: pointer; min-height: 44px; }
+  .check input { width: 22px; height: 22px; accent-color: var(--pass); }
+  .nav { display: inline-flex; gap: 8px; }
+  .nav button { appearance: none; border: 1.5px solid var(--ink); background: var(--card); color: var(--ink); font: 650 15px/1 var(--display); padding: 12px 18px; min-height: 44px; border-radius: 9px; cursor: pointer; }
+  .nav button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .nav button:disabled { opacity: .35; cursor: default; }
+  button:focus-visible, a:focus-visible, input:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+
+  .chips { display: flex; gap: 6px; overflow-x: auto; padding: 4px 2px 10px; margin: 0 0 4px; scrollbar-width: thin; }
+  .chips button { appearance: none; flex: 0 0 auto; display: inline-flex; align-items: center; gap: 7px; border: 1.5px solid var(--line); background: var(--card); color: var(--muted); font: 600 13.5px/1 var(--display); padding: 0 12px 0 8px; height: 40px; border-radius: 20px; cursor: pointer; white-space: nowrap; }
+  .chips button i { font-style: normal; display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: #e9e3d2; color: var(--ink); font: 700 12px/1 var(--mono); }
+  .chips button[aria-current="step"] { border-color: var(--ink); color: var(--ink); background: #fff; box-shadow: 0 2px 0 var(--ink); }
+  .chips button.done i { background: var(--pass); color: #fff; }
+
+  table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; font-size: 15px; }
+  th, td { text-align: left; vertical-align: top; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  th { font: 700 12px/1.3 var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--muted); background: #ece7d9; }
+  tr:last-child td { border-bottom: 0; }
+  td.res { font: 700 14px/1.45 var(--mono); white-space: nowrap; }
+  .tablewrap { overflow-x: auto; border-radius: 10px; }
+  .keys { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 8px 22px; padding: 0; margin: 0 0 12px; list-style: none; }
+  .keys li { display: flex; gap: 10px; align-items: baseline; }
+  footer { margin-top: 48px; padding-top: 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13.5px; }
+
+  svg text { font-family: var(--mono); }
+  .w-old { stroke: #9aa1a6; stroke-width: 2; fill: none; opacity: .55; }
+  .w-halo { stroke: var(--card); stroke-width: 8; fill: none; stroke-linecap: round; }
+  .w-now { stroke-width: 4; fill: none; stroke-linecap: round; }
+  @media (prefers-reduced-motion: no-preference) {
+    .w-now { stroke-dasharray: 1; stroke-dashoffset: 1; animation: draw .45s ease-out forwards; }
+    @keyframes draw { to { stroke-dashoffset: 0; } }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <p class="kicker">IOT15 · COOLMESH RTOS</p>
+  <h1>Panduan rakit dan uji rangkaian</h1>
+  <p class="lead">Pasang satu bagian, uji dengan firmware self-test, tandai lulus, baru lanjut. Kalau ada yang gagal, kelihatan langsung di bagian mana.</p>
+  <div class="rules">
+    <div class="rule"><b>Cabut USB sebelum memindah kabel</b><span>Colok lagi setelah kabel terpasang.</span></div>
+    <div class="rule"><b>5 V tidak pernah ke pin GPIO</b><span>Pin VIN atau 5V dan rail + hanya untuk VCC relay dan kipas.</span></div>
+    <div class="rule"><b>Ikuti tulisan di papan</b><span>Bukan warna kabel, bukan posisi di gambar.</span></div>
+  </div>
+</header>
+
+<h2 id="selftest">1. Flash self-test</h2>
+<p>Satu firmware untuk dua papan. Pin-nya sama dengan firmware asli, jadi rangkaian yang lulus di sini tidak perlu diubah lagi. Self-test tidak memakai WiFi atau mesh. Kalau ada yang gagal, masalahnya di rangkaian.</p>
+<pre>pio run -e selftest -t upload --upload-port COM5
+pio device monitor --port COM5 --baud 115200</pre>
+<p>Ganti <code>COM5</code> dengan port papan. Kalau upload berhenti di <i>Connecting</i>, tahan tombol BOOT sampai mulai menulis.</p>
+<ul class="keys">
+  <li><kbd>i</kbd><span>scan I2C dan nyalakan OLED</span></li>
+  <li><kbd>s</kbd><span>status semua bagian</span></li>
+  <li><kbd>z</kbd><span>uji buzzer</span></li>
+  <li><kbd>r</kbd><span>uji relay otomatis</span></li>
+  <li><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd><span>relay IN: LOW, HIGH, lepas</span></li>
+  <li><kbd>d</kbd><span>baca DHT22</span></li>
+</ul>
+<p>Tombol, sensor pintu, dan uji kabel dipantau terus. Setiap perubahan langsung dicetak di Serial dan tampil di OLED.</p>
+
+<h2 id="rakit">2. Rakit dan uji per bagian</h2>
+<div class="bar">
+  <span class="seg-group"><span class="seg-label">Papan</span>
+    <span class="seg" id="nodeSeg">
+      <button type="button" data-node="gateway">Gateway (Node 2)</button>
+      <button type="button" data-node="edge">Edge (Node 1)</button>
+    </span>
+  </span>
+  <span class="seg-group" id="boardGroup"><span class="seg-label">Pin per sisi</span>
+    <span class="seg" id="boardSeg">
+      <button type="button" data-board="p30">15</button>
+      <button type="button" data-board="p38">19</button>
+    </span>
+  </span>
+</div>
+
+<div id="chooser" class="chooser" hidden>
+  <p><b>Hitung pin di satu sisi papan ini.</b> Letak pin 3V3, GND, dan 5 V berbeda di dua jenis papan, jadi gambar harus cocok dengan papanmu.</p>
+  <div class="big">
+    <button type="button" data-board="p30">15 pin per sisi<small>3V3 dan VIN di dekat USB</small></button>
+    <button type="button" data-board="p38">19 pin per sisi<small>3V3 dan GND di dekat antena</small></button>
+  </div>
+</div>
+
+<div id="stepper">
+  <nav class="chips" id="chips" aria-label="Langkah"></nav>
+  <div class="work">
+    <figure class="diagram">
+      <svg id="svg" role="img" aria-label="Diagram sambungan untuk langkah ini"></svg>
+      <figcaption id="caption"></figcaption>
+    </figure>
+    <article class="card" id="card" aria-live="polite"></article>
+  </div>
+</div>
+
+<h2 id="relay">3. Tabel hasil uji relay</h2>
+<p>Ketik <kbd>r</kbd>, lalu catat relay ON atau OFF di tiap langkah. ON berarti terdengar klik dan LED status menyala.</p>
+<div class="tablewrap">
+<table>
+  <thead><tr><th>LOW / HIGH / lepas</th><th>Artinya</th><th>Yang dilakukan</th></tr></thead>
+  <tbody>
+    <tr><td class="res">ON / OFF / OFF</td><td>Active LOW dan bisa dimatikan. Ini hasil yang benar.</td><td>Tidak ada. Firmware gateway sudah cocok.</td></tr>
+    <tr><td class="res">ON / ON / ON</td><td>Sekali ON, relay tidak mau OFF. Pin 3.3 V tidak cukup tinggi untuk mematikan modul 5 V, dan melepas pin juga tidak menolong.</td><td>Pasang satu LED seri di kabel IN, kaki panjang LED ke arah relay. Cabut kabel IN sebentar untuk mematikan relay.</td></tr>
+    <tr><td class="res">OFF / ON / OFF</td><td>Active HIGH.</td><td>Balik logika relay di <code>gateway.cpp</code>.</td></tr>
+    <tr><td class="res">OFF / OFF / OFF</td><td>LED status ikut mati: modul tidak dapat daya, IN tidak sampai, atau LED seri terbalik.</td><td>VCC ke rail +, GND ke rail −, tukar kaki LED seri, ganti kabel IN.</td></tr>
+    <tr><td class="res">LED nyala, tanpa klik</td><td>Tegangan koil kurang.</td><td>VCC relay masih di 3V3. Pindah ke 5 V.</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="pin">4. Daftar pin</h2>
+<div class="tablewrap">
+<table>
+  <thead><tr><th>Papan</th><th>Bagian</th><th>Pin ESP32</th><th>Catatan</th></tr></thead>
+  <tbody>
+    <tr><td>Gateway</td><td>OLED SDA / SCL</td><td><code>GPIO21</code> / <code>GPIO22</code></td><td>VCC ke 3V3, alamat I2C 0x3C</td></tr>
+    <tr><td>Gateway</td><td>Relay IN</td><td><code>GPIO26</code></td><td>Lewat satu LED seri, VCC relay ke 5 V</td></tr>
+    <tr><td>Gateway</td><td>Buzzer +</td><td><code>GPIO27</code></td><td>Kaki − ke GND</td></tr>
+    <tr><td>Gateway</td><td>Tombol mute</td><td><code>GPIO14</code></td><td>Kaki diagonal ke GND, pull-up internal</td></tr>
+    <tr><td>Gateway</td><td>Kipas</td><td>lewat relay</td><td>5 V ke COM, NO ke merah kipas, hitam kipas ke GND</td></tr>
+    <tr><td>Edge</td><td>DHT22 out</td><td><code>GPIO4</code></td><td>+ ke 3V3, − ke GND</td></tr>
+    <tr><td>Edge</td><td>MC-38</td><td><code>GPIO33</code></td><td>Kabel satunya ke GND, pull-up internal</td></tr>
+    <tr><td>Keduanya</td><td>Uji kabel</td><td><code>GPIO18</code> ke <code>GPIO19</code></td><td>Hanya dipakai self-test</td></tr>
+  </tbody>
+</table>
+</div>
+
+<h2 id="akhir">5. Setelah semua lulus</h2>
+<p>Isi <code>include/secrets.h</code> dengan <code>COOLMESH_MESH_PASSWORD</code> yang sama untuk dua papan, lalu upload firmware asli.</p>
+<pre>pio run -e gateway -t upload --upload-port COM5
+pio run -e edge    -t upload --upload-port COM6</pre>
+
+<footer>Sumber pin: <code>src/gateway.cpp</code>, <code>src/edge.cpp</code>, <code>src/selftest.cpp</code>. Letak pin di gambar mengikuti papan DevKit 30 pin dan DevKitC 38 pin yang umum.</footer>
+
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var COLORS = {
+    v33: '#e8590c', v5: '#e03131', gnd: '#23282d', scl: '#1c7ed6', sda: '#2b8a3e',
+    relay: '#7048e8', buzz: '#c2255c', btn: '#0c8599', fan: '#e03131', dht: '#2b8a3e',
+    door: '#1c7ed6', cable: '#0c8599'
+  };
+
+  var BOARDS = {
+    p30: {
+      left: ['EN', 'VP', 'VN', 'D34', 'D35', 'D32', 'D33', 'D25', 'D26', 'D27', 'D14', 'D12', 'D13', 'GND', 'VIN'],
+      right: ['D23', 'D22', 'TX0', 'RX0', 'D21', 'D19', 'D18', 'D5', 'TX2', 'RX2', 'D4', 'D2', 'D15', 'GND', '3V3'],
+      map: { V33: ['right', 14], V5: ['left', 14], GND_L: ['left', 13], GND_R: ['right', 13], G21: ['right', 4], G22: ['right', 1],
+             G26: ['left', 8], G27: ['left', 9], G14: ['left', 10], G4: ['right', 10], G33: ['left', 6], G18: ['right', 6], G19: ['right', 5] }
+    },
+    p38: {
+      left: ['3V3', 'EN', 'VP', 'VN', '34', '35', '32', '33', '25', '26', '27', '14', '12', 'GND', '13', 'D2', 'D3', 'CMD', '5V'],
+      right: ['GND', '23', '22', 'TX', 'RX', '21', 'GND', '19', '18', '5', '17', '16', '4', '0', '2', '15', 'D1', 'D0', 'CLK'],
+      map: { V33: ['left', 0], V5: ['left', 18], GND_L: ['left', 13], GND_R: ['right', 0], G21: ['right', 5], G22: ['right', 2],
+             G26: ['left', 9], G27: ['left', 10], G14: ['left', 11], G4: ['right', 12], G33: ['left', 7], G18: ['right', 8], G19: ['right', 7] }
+    }
+  };
+
+  var GENERIC = { V33: '3.3 V', V5: '5 V dari USB', GND_L: 'GND', GND_R: 'GND', G21: 'GPIO21', G22: 'GPIO22', G26: 'GPIO26',
+                  G27: 'GPIO27', G14: 'GPIO14', G4: 'GPIO4', G33: 'GPIO33', G18: 'GPIO18', G19: 'GPIO19' };
+
+  var GEO = { w: 400, bx: 142, bw: 120, y0: 66, pitch: 26, railN: 106, railP: 120, pad: 7 };
+
+  var flashStep = {
+    id: 'flash', title: 'Flash self-test', wires: [],
+    intro: 'Belum ada komponen yang perlu dipasang. Cukup kabel USB.',
+    test: 'Upload env <code>selftest</code>, buka Serial Monitor 115200, lalu tekan tombol EN di papan.',
+    pass: 'Muncul menu <code>=== CoolMesh self-test ===</code> di Serial.',
+    fail: ['Upload berhenti di <i>Connecting</i>: tahan tombol BOOT sampai mulai menulis.', 'Serial kosong: baud harus 115200, lalu tekan EN sekali.']
+  };
+
+  var cableStep = {
+    id: 'kabel', title: 'Uji kabel dan breadboard',
+    wires: [{ a: 'pin:G18', b: 'pin:G19', c: 'cable', temp: true, name: 'Kabel yang diuji' }],
+    intro: 'Lakukan sebelum komponen lain terpasang. Kabel putus dan baris breadboard yang mati adalah penyebab paling sering.',
+    test: 'Colok satu kabel di antara dua pin ini, lalu ganti dengan kabel berikutnya. Untuk menguji satu baris atau rail breadboard: kabel pertama dari pin yang satu ke ujung baris, kabel kedua dari ujung lain baris ke pin satunya.',
+    pass: 'Serial mencetak <code>[KABEL] TERSAMBUNG, jalur ini bagus</code>.',
+    fail: ['Tidak ada tulisan: kabel itu putus. Pisahkan, jangan dipakai lagi.',
+           'Kabel female ke female tidak bisa masuk breadboard: uji di papan yang pin header-nya bebas. Firmware self-test-nya sama.',
+           'Baris breadboard gagal: tandai dan jangan dipakai.'],
+    warn: '<b>Rail hanya boleh diuji selagi kosong.</b> Setelah rail + diberi 5 V, jangan sambungkan rail ke dua pin uji ini.'
+  };
+
+  var NODES = {
+    gateway: {
+      rails: true,
+      comps: {
+        kipas: { x: 4, y: 36, w: 80, h: 52, side: 'left', title: 'Kipas', terms: { P: { label: '+ merah', dy: 24 }, N: { label: '− hitam', dy: 42 } } },
+        relay: { x: 4, y: 100, w: 80, h: 140, side: 'left', title: 'Relay', divider: 76,
+                 terms: { NO: { label: 'NO', dy: 26 }, COM: { label: 'COM', dy: 44 }, NC: { label: 'NC', dy: 62, unused: true },
+                          IN: { label: 'IN', dy: 92 }, GND: { label: 'GND', dy: 110 }, VCC: { label: 'VCC', dy: 128 } } },
+        led: { x: 4, y: 252, w: 80, h: 52, side: 'left', title: 'LED', terms: { A: { label: '+ panjang', dy: 24 }, K: { label: '− pendek', dy: 42 } } },
+        buzzer: { x: 4, y: 316, w: 80, h: 52, side: 'left', title: 'Buzzer', terms: { P: { label: '+', dy: 24 }, N: { label: '−', dy: 42 } } },
+        tombol: { x: 4, y: 380, w: 80, h: 52, side: 'left', title: 'Tombol', terms: { A: { label: 'kaki 1', dy: 24 }, B: { label: 'kaki 2', dy: 42 } } },
+        oled: { x: 316, y: 62, w: 80, h: 92, side: 'right', title: 'OLED', terms: { GND: { label: 'GND', dy: 26 }, VCC: { label: 'VCC', dy: 44 }, SCL: { label: 'SCL', dy: 62 }, SDA: { label: 'SDA', dy: 80 } } }
+      },
+      steps: [
+        flashStep,
+        cableStep,
+        { id: 'oled', title: 'OLED',
+          wires: [{ a: 'oled.VCC', b: 'pin:V33', c: 'v33' }, { a: 'oled.GND', b: 'pin:GND_R', c: 'gnd' },
+                  { a: 'oled.SCL', b: 'pin:G22', c: 'scl' }, { a: 'oled.SDA', b: 'pin:G21', c: 'sda' }],
+          intro: 'Urutan pin di OLED tertulis di atas header-nya: GND, VCC, SCL, SDA.',
+          test: 'Ketik <kbd>i</kbd>.',
+          pass: '<code>[I2C] Ada perangkat di 0x3C</code>, lalu layar menampilkan <code>CoolMesh SELFTEST</code>.',
+          fail: ['<code>[I2C] Kosong</code>: VCC atau GND tidak sampai ke OLED. Pindah ke baris breadboard lain atau ganti kabelnya.',
+                 'Alamat muncul tetapi layar gelap, atau scan lama sekali: tukar kabel SCL dan SDA.'] },
+        { id: 'rail', title: 'Rail daya',
+          wires: [{ a: 'pin:GND_L', b: 'rail:N', c: 'gnd' }, { a: 'pin:V5', b: 'rail:P', c: 'v5' }],
+          intro: 'GND semua komponen berikutnya masuk ke rail −. Rail + membawa 5 V dari USB, hanya untuk VCC relay dan kipas. Kalau lubang di samping pin GND ini sudah terisi kabel lain, cabut kabel itu dulu. Kabel itu nanti pindah ke rail −.',
+          test: 'Colok USB lagi dan lihat Serial.',
+          pass: 'Papan menyala normal dan menu self-test muncul lagi.',
+          fail: ['Papan mati atau restart terus: rail + dan rail − saling tersambung. Cabut USB dan periksa lagi.'],
+          warn: '<b>Jangan pernah sambungkan rail + ke pin GPIO.</b> ESP32 tidak tahan 5 V di pin input.' },
+        { id: 'tombol', title: 'Tombol mute',
+          wires: [{ a: 'tombol.A', b: 'pin:G14', c: 'btn' }, { a: 'tombol.B', b: 'rail:N', c: 'gnd' }],
+          intro: 'Pasang tombol melintang di parit tengah breadboard. Pakai dua kaki yang letaknya diagonal. Pasangan diagonal selalu benar, apa pun arah tombolnya.',
+          test: 'Tekan tombol beberapa kali.',
+          pass: '<code>[TOMBOL] DITEKAN (ke-1)</code> tiap ditekan dan <code>[TOMBOL] dilepas</code> saat dilepas. Di OLED: <code>Tombol: DITEKAN</code>.',
+          fail: ['Selalu DITEKAN: dua kabel ada di kaki yang memang tersambung. Pindah ke kaki diagonal.',
+                 'Tidak pernah berubah: sentuhkan kabel dari pin tombol langsung ke rail −. Kalau itu terbaca DITEKAN, masalahnya di tombol atau baris breadboard-nya. Pindahkan tombol ke baris lain.'] },
+        { id: 'buzzer', title: 'Buzzer',
+          wires: [{ a: 'buzzer.P', b: 'pin:G27', c: 'buzz' }, { a: 'buzzer.N', b: 'rail:N', c: 'gnd' }],
+          intro: 'Kaki + ada di sisi tanda + pada stiker, biasanya kaki yang lebih panjang. Dua kaki buzzer harus masuk ke dua baris breadboard yang berbeda.',
+          test: 'Ketik <kbd>z</kbd>.',
+          pass: 'Bunyi nada tetap di langkah 1. Artinya buzzer aktif dan cocok dengan firmware gateway.',
+          fail: ['Bunyi hanya di langkah 2: buzzer pasif. Firmware gateway perlu diubah supaya mengeluarkan nada.',
+                 'Tidak bunyi sama sekali: balik kedua kakinya, lalu coba baris breadboard lain.'] },
+        { id: 'relay', title: 'Relay, belum pakai kipas',
+          wires: [{ a: 'relay.VCC', b: 'rail:P', c: 'v5' }, { a: 'relay.GND', b: 'rail:N', c: 'gnd' },
+                  { a: 'relay.IN', b: 'led.A', c: 'relay' }, { a: 'led.K', b: 'pin:G26', c: 'relay' }],
+          intro: 'VCC relay harus 5 V dari rail +. Kabel IN tidak langsung ke ESP32, tetapi lewat satu LED: kaki panjang LED ke arah relay, kaki pendek ke arah pin. Tanpa LED itu, pin 3.3 V bisa menyalakan relay 5 V ini tetapi tidak bisa mematikannya lagi.',
+          test: 'Ketik <kbd>r</kbd>. Self-test menahan IN di LOW, HIGH, lalu lepas, masing-masing 3 detik. Lihat baris <code>Relay</code> di OLED dan catat kapan relay klik.',
+          pass: 'ON saat LOW, OFF saat HIGH dan saat lepas. LED di kabel IN ikut menyala saat LOW.',
+          fail: ['Tidak pernah ON: LED terbalik. Tukar dua kakinya.',
+                 'Sekali ON lalu tidak mau OFF: kabel IN masih langsung ke pin, belum lewat LED.',
+                 'Hasil lain: cocokkan dengan <a href="#relay">tabel hasil uji relay</a>.'] },
+        { id: 'kipas', title: 'Kipas langsung ke 5 V',
+          wires: [{ a: 'kipas.P', b: 'rail:P', c: 'v5', temp: true }, { a: 'kipas.N', b: 'rail:N', c: 'gnd' }],
+          intro: 'Baca dulu label di kipas: 5V atau 12V. Ujung kabel kipas berupa serabut. Lilitkan ke pin kabel jumper, lalu bungkus isolasi supaya bisa masuk breadboard.',
+          test: 'Colok USB. Kipas belum lewat relay.',
+          pass: 'Kipas berputar terus.',
+          fail: ['Label 12V: kipas ini tidak akan jalan dari USB. Ganti dengan kipas 5 V, atau beri sumber 12 V terpisah lewat kontak relay.',
+                 'Label 5V tetapi diam: serabut kabel tidak kontak. Tekan sambungannya dan lihat lagi.'] },
+        { id: 'kipasrelay', title: 'Kipas lewat relay',
+          wires: [{ a: 'relay.COM', b: 'rail:P', c: 'v5' }, { a: 'relay.NO', b: 'kipas.P', c: 'fan' }],
+          intro: 'Pindahkan kabel merah kipas dari rail + ke terminal NO. Terminal NC dibiarkan kosong. Tulisan di terminal: NO = 常开, COM = 公共, NC = 常闭.',
+          test: 'Ketik <kbd>1</kbd> untuk IN LOW, lalu <kbd>3</kbd> untuk melepas IN.',
+          pass: 'Kipas berputar hanya saat relay ON.',
+          fail: ['Kipas berputar saat relay OFF: kabel merah ada di NC. Pindah ke NO.',
+                 'Relay klik tetapi kipas diam: COM belum dapat 5 V, atau sekrup terminal belum menjepit kabel.'] },
+        { id: 'final', title: 'Firmware gateway', wires: [],
+          intro: 'Rangkaian tidak diubah lagi.',
+          test: 'Upload env <code>gateway</code>, lalu nyalakan juga papan edge.',
+          pass: 'OLED menampilkan <code>COOLMESH ONLINE</code>. Saat suhu di atas batas, kipas berputar dan buzzer bunyi. Tekan tombol: layar menjadi <code>ALARM MUTED</code>, buzzer diam, kipas tetap jalan.',
+          fail: ['<code>COOLMESH OFFLINE</code>: password mesh di <code>include/secrets.h</code> harus sama di dua papan, begitu juga channel-nya.'] }
+      ]
+    },
+    edge: {
+      rails: false,
+      comps: {
+        mc: { x: 4, y: 196, w: 80, h: 52, side: 'left', title: 'MC-38', terms: { A: { label: 'kabel 1', dy: 24 }, B: { label: 'kabel 2', dy: 42 } } },
+        dht: { x: 316, y: 300, w: 80, h: 74, side: 'right', title: 'DHT22', terms: { P: { label: '+', dy: 26 }, OUT: { label: 'out', dy: 44 }, N: { label: '−', dy: 62 } } }
+      },
+      steps: [
+        flashStep,
+        cableStep,
+        { id: 'dht', title: 'DHT22',
+          wires: [{ a: 'dht.P', b: 'pin:V33', c: 'v33' }, { a: 'dht.OUT', b: 'pin:G4', c: 'dht' }, { a: 'dht.N', b: 'pin:GND_R', c: 'gnd' }],
+          intro: 'Urutan pin modul tertulis di PCB-nya: +, out, −.',
+          test: 'Ketik <kbd>d</kbd>.',
+          pass: '<code>[DHT] 29.8 C, 48.5 %</code> atau angka lain yang masuk akal untuk ruangan.',
+          fail: ['Tidak terbaca: + dan − tertukar, atau kabel out tidak di pin yang benar. Tunggu 2 detik, lalu coba lagi.'] },
+        { id: 'pintu', title: 'Sensor pintu MC-38',
+          wires: [{ a: 'mc.A', b: 'pin:G33', c: 'door' }, { a: 'mc.B', b: 'pin:GND_L', c: 'gnd' }],
+          intro: 'Dua kabel sensor boleh tertukar.',
+          test: 'Dekatkan magnet ke sensor, lalu jauhkan.',
+          pass: '<code>[PINTU] TERTUTUP (magnet dekat)</code> dan <code>[PINTU] TERBUKA</code> muncul bergantian.',
+          fail: ['Selalu TERBUKA: sambungan kabel sensor ke jumper longgar atau jumper-nya putus. Uji jumper itu di langkah uji kabel.'] },
+        { id: 'final', title: 'Firmware edge', wires: [],
+          intro: 'Rangkaian tidak diubah lagi.',
+          test: 'Upload env <code>edge</code> dan buka Serial Monitor.',
+          pass: '<code>[Mesh TX] {"node":"EDGE_01",...}</code> muncul tiap 3 detik dan LED papan berkedip tiap detik.',
+          fail: ['<code>[FATAL] Atur password mesh</code>: <code>include/secrets.h</code> belum diisi.'] }
+      ]
+    }
+  };
+
+  var STORE = 'coolmesh-wiring-guide-v1';
+  var state = { node: 'gateway', step: { gateway: 0, edge: 0 }, board: { gateway: null, edge: null }, done: {} };
+
+  try {
+    var saved = JSON.parse(localStorage.getItem(STORE) || 'null');
+    if (saved && saved.board && saved.step) state = saved;
+  } catch (e) {}
+
+  var query = new URLSearchParams(location.search);
+  if (NODES[query.get('node')]) state.node = query.get('node');
+  if (BOARDS[query.get('board')]) state.board[state.node] = query.get('board');
+  if (query.has('step')) {
+    var wanted = parseInt(query.get('step'), 10) - 1;
+    if (wanted >= 0 && wanted < NODES[state.node].steps.length) state.step[state.node] = wanted;
+  }
+
+  function save() {
+    try { localStorage.setItem(STORE, JSON.stringify(state)); } catch (e) {}
+  }
+
+  function pinOf(board, key) {
+    var entry = BOARDS[board].map[key];
+    return { kind: 'pin', key: key, side: entry[0], index: entry[1],
+             x: entry[0] === 'left' ? GEO.bx : GEO.bx + GEO.bw, y: GEO.y0 + entry[1] * GEO.pitch,
+             label: BOARDS[board][entry[0]][entry[1]] };
+  }
+
+  function resolve(node, board, ref) {
+    if (ref.indexOf('pin:') === 0) return pinOf(board, ref.slice(4));
+    if (ref === 'rail:N') return { kind: 'rail', x: GEO.railN, label: 'rail −' };
+    if (ref === 'rail:P') return { kind: 'rail', x: GEO.railP, label: 'rail +' };
+    var parts = ref.split('.');
+    var comp = NODES[node].comps[parts[0]];
+    var term = comp.terms[parts[1]];
+    return { kind: 'term', comp: parts[0], side: comp.side, x: comp.side === 'left' ? comp.x + comp.w : comp.x,
+             y: comp.y + term.dy, label: comp.title + ' ' + term.label };
+  }
+
+  function pinEdge(pin) { return pin.x + (pin.side === 'left' ? -GEO.pad : GEO.pad); }
+
+  function route(a, b) {
+    var rail = a.kind === 'rail' ? a : (b.kind === 'rail' ? b : null);
+    if (rail) {
+      var other = rail === a ? b : a;
+      var ox = other.kind === 'pin' ? pinEdge(other) : other.x;
+      return { d: 'M ' + ox + ' ' + other.y + ' L ' + rail.x + ' ' + other.y, dot: [rail.x, other.y] };
+    }
+    if (a.kind === 'pin' && b.kind === 'pin') {
+      var x = pinEdge(a), out = a.side === 'left' ? -34 : 34;
+      return { d: 'M ' + x + ' ' + a.y + ' C ' + (x + out) + ' ' + a.y + ', ' + (x + out) + ' ' + b.y + ', ' + x + ' ' + b.y };
+    }
+    if (a.kind === 'term' && b.kind === 'term') {
+      var bulge = a.side === 'left' ? 17 : -17;
+      return { d: 'M ' + a.x + ' ' + a.y + ' C ' + (a.x + bulge) + ' ' + a.y + ', ' + (b.x + bulge) + ' ' + b.y + ', ' + b.x + ' ' + b.y };
+    }
+    var term = a.kind === 'term' ? a : b, pin = a.kind === 'pin' ? a : b;
+    var px = pinEdge(pin);
+    if (term.side === pin.side) {
+      var mid = (term.x + px) / 2;
+      return { d: 'M ' + term.x + ' ' + term.y + ' C ' + mid + ' ' + term.y + ', ' + mid + ' ' + pin.y + ', ' + px + ' ' + pin.y };
+    }
+    var top = 11, dir = term.side === 'right' ? -1 : 1;
+    return { d: 'M ' + term.x + ' ' + term.y +
+                ' C ' + (term.x + dir * 34) + ' ' + term.y + ', ' + (term.x + dir * 22) + ' ' + top + ', ' + (term.x + dir * 54) + ' ' + top +
+                ' L ' + (px - dir * 8) + ' ' + top +
+                ' C ' + (px + dir * 16) + ' ' + top + ', ' + (px + dir * 16) + ' ' + pin.y + ', ' + px + ' ' + pin.y };
+  }
+
+  function esc(text) {
+    return String(text).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function drawDiagram() {
+    var node = state.node, board = state.board[node], spec = NODES[node];
+    var stepIndex = state.step[node], step = spec.steps[stepIndex];
+    var pins = BOARDS[board], count = pins.left.length;
+    var lastY = GEO.y0 + (count - 1) * GEO.pitch;
+    var boardTop = 24, boardBottom = lastY + 44, height = boardBottom + 34;
+    var svg = document.getElementById('svg');
+    svg.setAttribute('viewBox', '0 0 ' + GEO.w + ' ' + height);
+
+    var active = step.wires.map(function (w) { return { w: w, a: resolve(node, board, w.a), b: resolve(node, board, w.b) }; });
+    var earlier = [];
+    spec.steps.slice(0, stepIndex).forEach(function (s) {
+      s.wires.forEach(function (w) { if (!w.temp) earlier.push({ w: w, a: resolve(node, board, w.a), b: resolve(node, board, w.b) }); });
+    });
+    if (step.id === 'kipasrelay') earlier = earlier.filter(function (e) { return !(e.w.a === 'kipas.P'); });
+
+    var pinColor = {}, compNow = {}, compOld = {}, railNow = {}, railOld = {};
+    function mark(list, comps, rails, colorMap) {
+      list.forEach(function (e) {
+        [e.a, e.b].forEach(function (end) {
+          if (end.kind === 'pin' && colorMap) colorMap[end.side + end.index] = COLORS[e.w.c];
+          if (end.kind === 'term') comps[end.comp] = true;
+          if (end.kind === 'rail') rails[end.x] = true;
+        });
+      });
+    }
+    mark(earlier, compOld, railOld, null);
+    mark(active, compNow, railNow, pinColor);
+    var oldPins = {};
+    earlier.forEach(function (e) { [e.a, e.b].forEach(function (end) { if (end.kind === 'pin') oldPins[end.side + end.index] = true; }); });
+
+    var out = [];
+
+    if (spec.rails) {
+      var railTop = 34, railBottom = boardBottom - 4;
+      [[GEO.railN, '#1c5fb8', '−'], [GEO.railP, '#d43a3a', '+']].forEach(function (r) {
+        var lit = railNow[r[0]] ? 1 : (railOld[r[0]] ? .7 : .3);
+        out.push('<g opacity="' + lit + '"><rect x="' + (r[0] - 3) + '" y="' + railTop + '" width="6" height="' + (railBottom - railTop) + '" rx="3" fill="' + r[1] + '"/>' +
+                 '<text x="' + r[0] + '" y="' + (railTop - 7) + '" text-anchor="middle" font-size="15" font-weight="700" fill="' + r[1] + '">' + r[2] + '</text></g>');
+      });
+      out.push('<text x="' + ((GEO.railN + GEO.railP) / 2) + '" y="' + (railBottom + 15) + '" text-anchor="middle" font-size="9.5" fill="#5d666c">rail</text>');
+    }
+
+    out.push('<rect x="' + GEO.bx + '" y="' + boardTop + '" width="' + GEO.bw + '" height="' + (boardBottom - boardTop) + '" rx="7" fill="#1f252b"/>');
+    out.push('<rect x="' + (GEO.bx + 38) + '" y="' + (boardTop + 6) + '" width="44" height="66" rx="3" fill="#aeb6bd"/>');
+    out.push('<path d="M ' + (GEO.bx + 43) + ' ' + (boardTop + 18) + ' h 7 v -7 h 7 v 7 h 7 v -7 h 7 v 7 h 6" fill="none" stroke="#1f252b" stroke-width="1.6"/>');
+    out.push('<text x="' + (GEO.bx + 60) + '" y="' + (boardTop + 50) + '" text-anchor="middle" font-size="9.5" font-weight="700" fill="#1f252b">ESP32</text>');
+    out.push('<rect x="' + (GEO.bx + 44) + '" y="' + (boardBottom - 20) + '" width="32" height="26" rx="4" fill="#c8cdd2" stroke="#6b7278"/>');
+    out.push('<text x="' + (GEO.bx + 60) + '" y="' + (boardBottom + 22) + '" text-anchor="middle" font-size="10.5" font-weight="700" fill="#5d666c">USB</text>');
+
+    ['left', 'right'].forEach(function (side) {
+      pins[side].forEach(function (label, i) {
+        var x = side === 'left' ? GEO.bx : GEO.bx + GEO.bw, y = GEO.y0 + i * GEO.pitch;
+        var color = pinColor[side + i], was = oldPins[side + i];
+        out.push('<rect x="' + (x - GEO.pad) + '" y="' + (y - 5.5) + '" width="' + (GEO.pad * 2) + '" height="11" rx="2" fill="' + (color || (was ? '#8d949a' : '#c9a227')) + '"' +
+                 (color ? ' stroke="#fff" stroke-width="1.6"' : '') + '/>');
+        out.push('<text x="' + (side === 'left' ? x + 12 : x - 12) + '" y="' + (y + 4.2) + '" text-anchor="' + (side === 'left' ? 'start' : 'end') +
+                 '" font-size="12" font-weight="' + (color ? 800 : 500) + '" fill="' + (color ? '#ffffff' : '#eef1f3') + '" opacity="' + (color ? 1 : .5) + '">' + esc(label) + '</text>');
+      });
+    });
+
+    Object.keys(spec.comps).forEach(function (key) {
+      var c = spec.comps[key], now = compNow[key], old = compOld[key];
+      var opacity = now ? 1 : (old ? .62 : .34);
+      var g = '<g opacity="' + opacity + '"><rect x="' + c.x + '" y="' + c.y + '" width="' + c.w + '" height="' + c.h + '" rx="6" fill="#fff" stroke="' + (now ? '#1d2327' : '#8d949a') + '" stroke-width="' + (now ? 2 : 1.2) + '"/>';
+      g += '<text x="' + (c.side === 'left' ? c.x + 7 : c.x + c.w - 7) + '" y="' + (c.y + 14) + '" text-anchor="' + (c.side === 'left' ? 'start' : 'end') + '" font-size="11.5" font-weight="800" fill="#1d2327">' + esc(c.title) + '</text>';
+      if (c.divider) g += '<line x1="' + (c.x + 6) + '" y1="' + (c.y + c.divider) + '" x2="' + (c.x + c.w - 6) + '" y2="' + (c.y + c.divider) + '" stroke="#b9bfc4" stroke-dasharray="3 3"/>';
+      Object.keys(c.terms).forEach(function (tk) {
+        var t = c.terms[tk], tx = c.side === 'left' ? c.x + c.w : c.x, ty = c.y + t.dy;
+        g += '<circle cx="' + tx + '" cy="' + ty + '" r="4" fill="' + (t.unused ? '#fff' : '#1d2327') + '" stroke="#1d2327" stroke-width="1.2"/>';
+        g += '<text x="' + (c.side === 'left' ? tx - 9 : tx + 9) + '" y="' + (ty + 3.8) + '" text-anchor="' + (c.side === 'left' ? 'end' : 'start') + '" font-size="10.5" fill="' + (t.unused ? '#8d949a' : '#1d2327') + '">' + esc(t.label) + '</text>';
+      });
+      out.push(g + '</g>');
+    });
+
+    earlier.forEach(function (e) {
+      var r = route(e.a, e.b);
+      out.push('<path class="w-old" d="' + r.d + '"/>');
+    });
+    active.forEach(function (e) {
+      var r = route(e.a, e.b), color = COLORS[e.w.c];
+      out.push('<path class="w-halo" d="' + r.d + '"/><path class="w-now" pathLength="1" stroke="' + color + '" d="' + r.d + '"/>');
+      if (r.dot) out.push('<circle cx="' + r.dot[0] + '" cy="' + r.dot[1] + '" r="5" fill="' + color + '" stroke="#fff" stroke-width="1.6"/>');
+    });
+
+    svg.innerHTML = out.join('');
+    document.getElementById('caption').innerHTML = 'Papan dilihat dari atas, antena di atas dan USB di bawah. ' +
+      (spec.rails ? 'Garis biru adalah rail − (GND) dan garis merah adalah rail + (5 V) di breadboard. ' : '') +
+      'Kabel abu-abu sudah terpasang di langkah sebelumnya.';
+  }
+
+  function endLabel(node, board, ref) {
+    var end = resolve(node, board, ref);
+    if (end.kind === 'pin') {
+      var generic = GENERIC[end.key];
+      var hint = (end.side === 'left' ? 'sisi kiri' : 'sisi kanan') + (generic === end.label || end.key === 'V33' ? '' : ' · ' + generic);
+      return '<span class="pin">pin ' + esc(end.label) + '<span class="hint">' + esc(hint) + '</span></span>';
+    }
+    if (end.kind === 'rail') return '<span class="pin">' + esc(end.label) + '<span class="hint">' + (ref === 'rail:N' ? 'GND' : '5 V') + '</span></span>';
+    return '<b>' + esc(end.label) + '</b>';
+  }
+
+  function drawCard() {
+    var node = state.node, board = state.board[node], spec = NODES[node];
+    var index = state.step[node], step = spec.steps[index], doneKey = node + ':' + step.id;
+    var html = '<div class="step-no">LANGKAH ' + (index + 1) + ' DARI ' + spec.steps.length + '</div><h2>' + esc(step.title) + '</h2>';
+    if (step.intro) html += '<p class="intro">' + step.intro + '</p>';
+    html += '<div class="block"><h3>Pasang</h3>';
+    if (step.wires.length) {
+      html += '<ul class="wires">';
+      step.wires.forEach(function (w) {
+        var first = w.name ? '<b>' + esc(w.name) + '</b>' : endLabel(node, board, w.a);
+        var second = w.name ? '' : endLabel(node, board, w.b);
+        if (w.name) {
+          var pa = resolve(node, board, w.a), pb = resolve(node, board, w.b);
+          second = '<span class="pin">pin ' + esc(pa.label) + ' dan ' + esc(pb.label) + '<span class="hint">' + (pa.side === 'left' ? 'sisi kiri' : 'sisi kanan') + '</span></span>';
+        }
+        html += '<li><span class="dot" style="background:' + COLORS[w.c] + '"></span>' + first + '<span class="to">ke</span>' + second + '</li>';
+      });
+      html += '</ul>';
+    } else {
+      html += '<p class="none">Tidak ada kabel baru di langkah ini.</p>';
+    }
+    html += '</div>';
+    html += '<div class="block"><h3>Uji</h3><p>' + step.test + '</p></div>';
+    html += '<div class="block pass"><h3>Lulus kalau</h3><p>' + step.pass + '</p></div>';
+    html += '<div class="block fail"><h3>Kalau gagal</h3><ul>' + step.fail.map(function (f) { return '<li>' + f + '</li>'; }).join('') + '</ul></div>';
+    if (step.warn) html += '<div class="warnbox">' + step.warn + '</div>';
+    html += '<div class="actions"><label class="check"><input type="checkbox" id="done"' + (state.done[doneKey] ? ' checked' : '') + '> Langkah ini lulus</label>' +
+            '<span class="nav"><button type="button" id="prev"' + (index === 0 ? ' disabled' : '') + '>Sebelumnya</button>' +
+            '<button type="button" id="next" class="primary"' + (index === spec.steps.length - 1 ? ' disabled' : '') + '>Berikutnya</button></span></div>';
+    var card = document.getElementById('card');
+    card.innerHTML = html;
+    document.getElementById('done').addEventListener('change', function (event) {
+      state.done[doneKey] = event.target.checked;
+      save();
+      drawChips();
+    });
+    document.getElementById('prev').addEventListener('click', function () { go(index - 1); });
+    document.getElementById('next').addEventListener('click', function () { go(index + 1); });
+  }
+
+  function drawChips() {
+    var node = state.node, spec = NODES[node];
+    var chips = document.getElementById('chips');
+    chips.innerHTML = spec.steps.map(function (s, i) {
+      var done = state.done[node + ':' + s.id];
+      return '<button type="button" data-i="' + i + '"' + (i === state.step[node] ? ' aria-current="step"' : '') + (done ? ' class="done"' : '') +
+             '><i>' + (done ? '✓' : (i + 1)) + '</i>' + esc(s.title) + '</button>';
+    }).join('');
+    var current = chips.querySelector('[aria-current="step"]');
+    if (current && current.scrollIntoView) current.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  function go(index) {
+    var spec = NODES[state.node];
+    if (index < 0 || index >= spec.steps.length) return;
+    state.step[state.node] = index;
+    save();
+    render();
+  }
+
+  function render() {
+    var board = state.board[state.node];
+    Array.prototype.forEach.call(document.querySelectorAll('#nodeSeg button'), function (b) {
+      b.setAttribute('aria-pressed', String(b.dataset.node === state.node));
+    });
+    Array.prototype.forEach.call(document.querySelectorAll('#boardSeg button'), function (b) {
+      b.setAttribute('aria-pressed', String(b.dataset.board === board));
+    });
+    document.getElementById('chooser').hidden = !!board;
+    document.getElementById('stepper').hidden = !board;
+    document.getElementById('boardGroup').style.visibility = board ? 'visible' : 'hidden';
+    if (!board) return;
+    drawChips();
+    drawDiagram();
+    drawCard();
+  }
+
+  document.getElementById('nodeSeg').addEventListener('click', function (event) {
+    var button = event.target.closest('button');
+    if (!button) return;
+    state.node = button.dataset.node;
+    save();
+    render();
+  });
+  function pickBoard(event) {
+    var button = event.target.closest('button');
+    if (!button) return;
+    state.board[state.node] = button.dataset.board;
+    save();
+    render();
+  }
+  document.getElementById('boardSeg').addEventListener('click', pickBoard);
+  document.getElementById('chooser').addEventListener('click', pickBoard);
+  document.getElementById('chips').addEventListener('click', function (event) {
+    var button = event.target.closest('button');
+    if (button) go(parseInt(button.dataset.i, 10));
+  });
+  document.addEventListener('keydown', function (event) {
+    if (event.target.matches('input, textarea, select') || !state.board[state.node]) return;
+    if (event.key === 'ArrowRight') go(state.step[state.node] + 1);
+    if (event.key === 'ArrowLeft') go(state.step[state.node] - 1);
+  });
+
+  render();
+})();
+</script>
+</body>
+</html>

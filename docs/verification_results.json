@@ -40,5 +40,11 @@
     "command": "Upload firmware gateway ke ESP32 Node 2 (channel 11), sambungkan OLED SSD1306 I2C (GPIO21/22), dan uji bypass GPIO14 ke GND OLED",
     "result": "PASS (parsial): komunikasi dua node mesh -> OLED dan logika mute bypass bekerja; tombol fisik mute, buzzer, dan relay kipas belum selesai dirakit.",
     "evidence": "OLED menampilkan COOLMESH ONLINE, T:29.8 C H:48.6%, Max:28.0 C, Door:OPEN Fan:ON, ALARM (lihat docs/images/hardware_oled_online.jpg). Bypass GPIO14 ke GND OLED menarik input LOW (muted=1) dan layar berubah menjadi ALARM MUTED."
+  },
+  {
+    "scope": "Hardware integration: GATEWAY tombol, buzzer, relay + kipas, dan uji dua node (8 Desember 2026)",
+    "command": "Upload firmware selftest ke ESP32 gateway dan uji tiap komponen lewat Serial 115200; lalu upload firmware gateway dan nyalakan node edge",
+    "result": "PASS: OLED, tombol mute, buzzer aktif, relay, dan kipas 5 V bekerja; mute, alarm pintu, dan fail-safe saat edge mati teramati. BLE dan jalur cloud belum diuji pada perangkat.",
+    "evidence": "Selftest: [I2C] Ada perangkat di 0x3C; [TOMBOL] DITEKAN (ke-12) setelah satu kabel jumper yang putus diganti; buzzer berbunyi pada HIGH tetap dan pada 2 kHz; relay ON saat GPIO26 LOW dan OFF saat HIGH setelah satu LED dipasang seri pada kabel IN, kipas berputar hanya saat relay ON. Firmware gateway: [Control] GPIO14=LOW alarm=1 fault=1 muted=1 saat tombol ditekan, alarm=0 fault=0 saat data EDGE_01 masuk, alarm=1 fault=0 setelah pintu terbuka 10 detik. Foto: docs/images/hardware_overview.jpg dan docs/images/hardware_gateway_online_aman.jpg. Video: https://youtu.be/MAA-CIB7BT8."
   }
 ]

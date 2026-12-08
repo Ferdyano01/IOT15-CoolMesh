@@ -9,7 +9,7 @@ Proyek akhir **Real Time System and Internet of Things, Kelompok 15, Universitas
 | David Alexander | 2406351592 |
 | Tubagus Dafa Izza Fariz | 2406350122 |
 
-**Status aktual:** integrasi hardware **tahap awal dua node telah berjalan**: Node 1 (**EDGE**) berhasil membaca DHT22 (`~29.8–30.5 °C`, `~48.4–48.6%`) dan sensor pintu MC-38 (`door:0` tertutup / `door:1` terbuka) lalu mengirim telemetry via `painlessMesh`; Node 2 (**GATEWAY**) menerima telemetry `EDGE_01`, menampilkannya pada **OLED SSD1306** (`COOLMESH ONLINE`, lihat `docs/images/hardware_oled_online.jpg`), dan merespons input mute `GPIO14` melalui bypass langsung ke `GND` (`ALARM MUTED`). Perakitan final tombol fisik mute, buzzer, modul relay + kipas DC 5V, serta uji BLE dan jaringan cloud pada perangkat fisik masih perlu diselesaikan sebelum demonstrasi presentasi.
+**Status aktual:** integrasi hardware **tahap awal dua node telah berjalan**: Node 1 (**EDGE**) berhasil membaca DHT22 (`~29.8–30.5 °C`, `~48.4–48.6%`) dan sensor pintu MC-38 (`door:0` tertutup / `door:1` terbuka) lalu mengirim telemetry via `painlessMesh`; Node 2 (**GATEWAY**) menerima telemetry `EDGE_01`, menampilkannya pada **OLED SSD1306** (`COOLMESH ONLINE`, lihat `docs/images/hardware_oled_online.jpg`), dan merespons input mute `GPIO14` melalui bypass langsung ke `GND` (`ALARM MUTED`). Pada 8 Desember 2026 rangkaian gateway selesai dirakit dan diuji: tombol mute, buzzer aktif, serta relay dan kipas DC 5 V bekerja bersama node edge (video: https://youtu.be/MAA-CIB7BT8). Uji BLE dan jaringan cloud pada perangkat fisik belum dilakukan.
 
 ## Introduction
 
@@ -58,7 +58,7 @@ Ketentuan menetapkan pengumpulan **6 Desember 2026 pukul 23.59 WIB** dan present
 
 ### 2.1 Hardware Design and Schematic
 
-Rancangan memerlukan dua ESP32 DevKit (`esp32dev`), DHT22, kontak magnetik MC-38, OLED SSD1306 I2C, modul relay active LOW yang kompatibel logika 3.3 V, kipas DC tegangan rendah, buzzer dengan driver yang sesuai, tombol, breadboard, kabel, dan catu USB. Status pemasangan perangkat saat ini: Node 1 (**EDGE**) telah terpasang dan diuji dengan DHT22 serta kontak magnetik MC-38; Node 2 (**GATEWAY**) telah terpasang dan diuji dengan OLED SSD1306 (serta uji bypass input mute `GPIO14` ke `GND`). Pemasangan final tombol fisik mute, buzzer, dan relay + kipas DC 5V masih dalam penyelesaian.
+Rancangan memerlukan dua ESP32 DevKit (`esp32dev`), DHT22, kontak magnetik MC-38, OLED SSD1306 I2C, modul relay active LOW yang kompatibel logika 3.3 V, kipas DC tegangan rendah, buzzer dengan driver yang sesuai, tombol, breadboard, kabel, dan catu USB. Status pemasangan perangkat saat ini: Node 1 (**EDGE**) telah terpasang dan diuji dengan DHT22 serta kontak magnetik MC-38; Node 2 (**GATEWAY**) telah terpasang dan diuji dengan OLED SSD1306 (serta uji bypass input mute `GPIO14` ke `GND`). Sejak 8 Desember 2026 tombol mute, buzzer aktif, serta relay dan kipas DC 5 V juga terpasang dan diuji pada gateway. Urutan pemasangan dan cara uji tiap komponen ada di `docs/wiring-guide.html`.
 
 | Node | Komponen | GPIO/koneksi | Perilaku |
 | --- | --- | --- | --- |
@@ -66,9 +66,11 @@ Rancangan memerlukan dua ESP32 DevKit (`esp32dev`), DHT22, kontak magnetik MC-38
 | Edge | MC-38 | GPIO33 ke kontak lalu GND; `INPUT_PULLUP` | LOW tertutup, HIGH terbuka; periksa orientasi magnet dan kontak dengan multimeter |
 | Edge | LED bawaan | GPIO2 | Heartbeat timer 1 detik |
 | Gateway | OLED SSD1306 | SDA GPIO21; SCL GPIO22; I2C `0x3C` | VCC/pull-up sesuai 3.3 V dan spesifikasi modul |
-| Gateway | Relay IN | GPIO26 | Active LOW; ON untuk overheat, override, atau fault/stale |
-| Gateway | Driver buzzer | GPIO27 | HIGH meminta bunyi saat alarm belum di-mute |
+| Gateway | Relay IN | GPIO26 lewat satu LED seri, kaki panjang LED ke arah relay | Active LOW; ON untuk overheat, override, atau fault/stale |
+| Gateway | Buzzer aktif | GPIO27 ke kaki +, kaki − ke GND | HIGH meminta bunyi saat alarm belum di-mute |
 | Gateway | Tombol mute | GPIO14 ke tombol lalu GND; `INPUT_PULLUP` | Active LOW |
+
+**Rangkaian yang dirakit:** modul relay berkoil 5 V dan kipas 5 V (WFX W3010SM) mengambil daya dari pin 5V ESP32 gateway, yaitu 5 V dari USB, tanpa sekering. Pin 3.3 V ESP32 dapat menyalakan modul relay ini tetapi tidak dapat mematikannya lagi, baik dengan HIGH maupun dengan pin dilepas. Satu LED yang dipasang seri pada kabel IN menyelesaikan hal itu, jadi LED tersebut bagian dari rangkaian.
 
 **Keselamatan wiring:** putuskan catu sebelum mengubah kabel. Gunakan hanya tegangan DC rendah. ESP32 tidak toleran input 5 V; jangan memberi beban kipas atau kumparan relay langsung dari GPIO. Relay harus memiliki driver/proteksi yang sesuai; gunakan transistor/driver dan proteksi beban induktif sesuai datasheet bila diperlukan. Catu aktuator harus sesuai rating dan arus beban, dengan ground kontrol bersama untuk modul non-isolated. Jangan menyatukan dua sumber catu USB/5 V tanpa desain power yang benar. Sambungan beban: `+DC -> sekering -> COM relay; NO -> +kipas; -kipas -> -DC`. Rancangan ini tidak mencakup mains atau kompresor.
 
@@ -117,6 +119,8 @@ cp -n include/secrets.example.h include/secrets.h
 ```
 
 Ganti port dengan perangkat yang benar dan jangan mengunggah dua firmware ke board yang sama secara tidak sengaja. `include/config.h` berisi default aman; `include/secrets.h` adalah konfigurasi lokal yang diabaikan Git. Jangan menaruh password, token, private key, atau file konfigurasi rahasia ke repository. Build/upload di atas adalah **instruksi**, bukan hasil eksekusi.
+
+**Uji rangkaian per komponen:** `selftest` adalah firmware terpisah untuk memeriksa rangkaian tanpa WiFi dan mesh, dengan pin yang sama seperti firmware asli. Upload dengan `pio run -e selftest -t upload`, buka Serial Monitor 115200, lalu ikuti `docs/wiring-guide.html`.
 
 | Konfigurasi firmware | Pengisian |
 | --- | --- |
@@ -214,7 +218,9 @@ Build `edge` dan `gateway` terpisah memakai perintah pada 2.3; catat log aktual 
 
 ### 3.2 Result
 
-**Hardware (integrasi parsial terverifikasi):** pengujian fisik dua node telah mengonfirmasi jalur **DHT22 + MC-38 → EDGE → painlessMesh (channel 11) → GATEWAY → OLED SSD1306**. Sensor DHT22 terbaca valid (`29.8–30.5 °C`, `48.4–48.6%`), kontak pintu MC-38 berubah konsisten antara `door:0` (magnet dekat) dan `door:1` (magnet jauh), layar OLED menampilkan `COOLMESH ONLINE` beserta suhu/kelembapan, batas suhu, status pintu, `Fan:ON`, dan `ALARM` (`docs/images/hardware_oled_online.jpg`), serta jalur mute `GPIO14` merespons bypass ke `GND` (`ALARM MUTED`). **Belum selesai diuji secara fisik:** tombol fisik mute pada breadboard kedua, buzzer fisik, relay + kipas DC 5V, konfigurasi BLE nyata, dan koneksi HTTPS/MQTT/Blynk dari board fisik.
+**Hardware (integrasi parsial terverifikasi):** pengujian fisik dua node telah mengonfirmasi jalur **DHT22 + MC-38 → EDGE → painlessMesh (channel 11) → GATEWAY → OLED SSD1306**. Sensor DHT22 terbaca valid (`29.8–30.5 °C`, `48.4–48.6%`), kontak pintu MC-38 berubah konsisten antara `door:0` (magnet dekat) dan `door:1` (magnet jauh), layar OLED menampilkan `COOLMESH ONLINE` beserta suhu/kelembapan, batas suhu, status pintu, `Fan:ON`, dan `ALARM` (`docs/images/hardware_oled_online.jpg`), serta jalur mute `GPIO14` merespons bypass ke `GND` (`ALARM MUTED`).
+
+**Hardware, 8 Desember 2026:** rangkaian gateway diuji per komponen dengan firmware `selftest`, lalu bersama node edge dengan firmware gateway. OLED terdeteksi di `0x3C`. Tombol mute terbaca setelah satu kabel jumper yang putus diganti. Buzzer berbunyi pada level HIGH tetap, jadi bertipe aktif. Relay menyala saat IN LOW dan baru dapat dimatikan setelah satu LED dipasang seri pada kabel IN. Kipas 5 V berputar hanya saat relay ON. Dengan kedua node menyala, log gateway mencatat `muted=1` saat tombol ditekan, `fault=0` saat data edge masuk, dan alarm tanpa fault setelah pintu terbuka 10 detik. Saat node edge mati, kipas dan buzzer menyala sebagai fail-safe. Video demonstrasi: https://youtu.be/MAA-CIB7BT8. **Belum diuji secara fisik:** konfigurasi BLE dan koneksi HTTPS/MQTT/Blynk dari board.
 
 **Software:** hasil terkini dicatat pada Appendix C PDF/DOCX hanya bila generator menerima `--results` dengan hasil eksekusi aktual. Tanpa input itu, laporan menyatakan “belum dilaporkan”. Build sukses tidak membuktikan wiring benar; unit test tidak membuktikan perangkat fisik; screenshot demo tidak boleh disebut live telemetry.
 
@@ -228,7 +234,7 @@ Keterbatasan yang belum dibuktikan meliputi kalibrasi DHT22, jangkauan mesh, sta
 
 ## Conclusion
 
-CoolMesh menyediakan rancangan, implementasi perangkat lunak, prosedur evaluasi, dan integrasi awal dua node ESP32 dengan pemetaan tujuh modul inti, fault eksplisit, kontrol ber-ack, dan jalur jaringan opsional berautentikasi. **Jalur fisik EDGE (DHT22 + MC-38) → painlessMesh → GATEWAY (OLED SSD1306 + bypass mute GPIO14) telah terverifikasi bekerja; penyelesaian rangkaian tombol fisik mute, buzzer, relay + kipas DC 5V, serta acceptance lengkap masih diperlukan sebelum demonstrasi presentasi.** Dokumen ini tidak mengklaim sleep, efisiensi energi terukur, atau cloud operasional.
+CoolMesh menyediakan rancangan, implementasi perangkat lunak, prosedur evaluasi, dan integrasi awal dua node ESP32 dengan pemetaan tujuh modul inti, fault eksplisit, kontrol ber-ack, dan jalur jaringan opsional berautentikasi. **Jalur fisik EDGE (DHT22 + MC-38) → painlessMesh → GATEWAY (OLED SSD1306, tombol mute, buzzer, relay + kipas DC 5 V) telah diuji bekerja pada 8 Desember 2026. Uji BLE dan jalur cloud pada perangkat fisik belum dilakukan.** Dokumen ini tidak mengklaim sleep, efisiensi energi terukur, atau cloud operasional.
 
 Nama repository yang dituju sesuai ketentuan adalah **`IOT15-CoolMesh`**. Remote yang diketahui masih [Ferdyano01/FINPRO-IOT-KELOMPOK-15](https://github.com/Ferdyano01/FINPRO-IOT-KELOMPOK-15); jangan menganggap nama sudah berubah. Kredensial yang diperiksa memiliki push tetapi bukan admin/maintain. Pemilik/admin repository perlu melakukan:
 
@@ -264,7 +270,15 @@ Skematik ini mendokumentasikan koneksi yang dirancang; bukan bukti foto bahwa se
 
 ![Dokumentasi hardware tahap integrasi dua node: GATEWAY OLED SSD1306 menampilkan COOLMESH ONLINE dengan telemetry live dari EDGE (29.8 C, 48.6%, batas 28.0 C, status pintu, Fan:ON, dan ALARM) melalui painlessMesh.](docs/images/hardware_oled_online.jpg)
 
-Foto di atas mendokumentasikan pengujian fisik parsial yang berhasil (EDGE DHT22 + MC-38 → painlessMesh → GATEWAY OLED). Foto rangkaian final lengkap setelah tombol fisik mute, buzzer, dan relay + kipas DC 5V terpasang akan ditambahkan saat perakitan selesai. Pengujian software dicatat terpisah pada hasil berikut:
+Foto di atas mendokumentasikan pengujian fisik parsial yang berhasil (EDGE DHT22 + MC-38 → painlessMesh → GATEWAY OLED). Dua foto berikut menunjukkan rangkaian lengkap pada 8 Desember 2026.
+
+![Rangkaian lengkap: gateway dengan OLED, tombol mute, buzzer, dan LED seri relay; modul relay dan kipas 5 V; node edge dengan DHT22 dan sensor pintu MC-38.](docs/images/hardware_overview.jpg)
+
+![Gateway dari dekat: OLED menampilkan COOLMESH ONLINE, Max:28.0 C, Door:CLOSE, Fan:OFF, dan AMAN.](docs/images/hardware_gateway_online_aman.jpg)
+
+Video demonstrasi rangkaian: https://youtu.be/MAA-CIB7BT8
+
+Pengujian software dicatat terpisah pada hasil berikut:
 
 ![Verifikasi browser desktop pada mode demo overheat terisolasi. Angka sintetis, bukan pengukuran sensor atau bukti cloud.](docs/images/qa_demo_desktop.png)
 

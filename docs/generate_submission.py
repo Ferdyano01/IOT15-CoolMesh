@@ -131,11 +131,11 @@ def picture_size(path: Path, max_width: float, max_height: float) -> tuple[float
 
 
 def add_report_results(body: list, results: list[dict]) -> None:
-    body.append(("heading", (1, "Appendix C: Recorded Software Verification")))
+    body.append(("heading", (1, "Appendix C: Recorded Software and Hardware Verification")))
     if not results:
-        body.append(("paragraph", "Tidak ada hasil eksekusi software terkini yang disertakan pada generasi ini. Status: belum dilaporkan. Ini bukan hasil PASS atau FAIL. Rangkaian hardware belum dibangun; acceptance fisik belum dilakukan."))
+        body.append(("paragraph", "Tidak ada hasil eksekusi terkini yang disertakan pada generasi ini. Status: belum dilaporkan. Ini bukan hasil PASS atau FAIL."))
         return
-    body.append(("paragraph", "Catatan berikut diberikan dari eksekusi aktual. Setiap hasil hanya berlaku untuk lingkup dan versi kode saat perintah tersebut dijalankan; hasil software tidak membuktikan keberhasilan hardware atau cloud."))
+    body.append(("paragraph", "Catatan berikut diberikan dari eksekusi aktual. Setiap hasil hanya berlaku untuk lingkup, konfigurasi, dan versi kode saat pengujian tersebut dijalankan."))
     for item in results:
         body.append(("heading", (2, item["scope"])))
         body.append(("code", item["command"]))
@@ -248,7 +248,7 @@ def make_pdf(meta: dict, body: list) -> None:
     def footer(canvas, document):
         canvas.saveState()
         canvas.setFont("Helvetica", 8)
-        canvas.drawString(50, 28, "CoolMesh RTOS | Kelompok 15 | Rangkaian hardware belum dibangun")
+        canvas.drawString(50, 28, "CoolMesh RTOS | Kelompok 15 | IOT15-CoolMesh")
         canvas.drawRightString(A4[0] - 50, 28, str(document.page))
         canvas.restoreState()
 
@@ -278,7 +278,7 @@ def make_slides(meta: dict, results: list[dict]) -> None:
     if results:
         for item in results:
             slide_sources.append({"title": "Recorded verification | " + item["scope"],
-                                  "bullets": [item["command"], item["result"], "Bukti lengkap: Appendix C laporan; bukan verifikasi hardware."],
+                                  "bullets": [item["command"], item["result"], "Bukti lengkap tercatat pada Appendix C laporan."],
                                   "speaker": "Tubagus Dafa Izza Fariz", "notes": item["evidence"]})
     for index, source in enumerate(slide_sources):
         slide = deck.slides.add_slide(deck.slide_layouts[6])
@@ -295,7 +295,7 @@ def make_slides(meta: dict, results: list[dict]) -> None:
             if index == 0:
                 textbox(slide, "\n".join(f"{name} - {npm}" for name, npm in meta["members"]),
                         0.9, 4.2, 11.7, 2.5, 20)
-        textbox(slide, f"IOT15-CoolMesh | {index + 1} | Rangkaian hardware belum dibangun", 0.6, 7.1, 12.1, 0.3, 10)
+        textbox(slide, f"IOT15-CoolMesh | Kelompok 15 | Slide {index + 1}", 0.6, 7.1, 12.1, 0.3, 10)
         slide.notes_slide.notes_text_frame.text = source["speaker"] + ": " + source["notes"]
     deck.save(DOCS / "Presentasi_Finpro_CoolMesh_Kelompok15.pptx")
 

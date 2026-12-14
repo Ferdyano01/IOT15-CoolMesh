@@ -1,6 +1,6 @@
 {
   "title": "CoolMesh RTOS",
-  "subtitle": "Prototipe Monitoring Pendinginan Tegangan Rendah - Integrasi Awal Dua Node ESP32",
+  "subtitle": "Prototipe Monitoring Pendinginan Tegangan Rendah - Integrasi Dua Node ESP32, BLE, dan Dashboard HTTPS",
   "institution": "Department of Electrical Engineering, Universitas Indonesia",
   "course": "Real Time System and Internet of Things - Final Project Report",
   "group": "Kelompok 15",
@@ -12,7 +12,7 @@
     ["Tubagus Dafa Izza Fariz", "2406350122"]
   ],
   "body_source": "README.md",
-  "preface": "Laporan ini menjelaskan rancangan, implementasi perangkat lunak, dan hasil integrasi awal perangkat keras CoolMesh RTOS untuk pembelajaran sistem waktu nyata dan IoT. Susunan laporan mengikuti template proyek akhir: Introduction, Implementation, Testing and Evaluation, Conclusion, References, serta lampiran skematik, dokumentasi hardware, dan bukti pengujian. Pada tahap saat ini, jalur dua node ESP32 (EDGE DHT22 + MC-38 menuju GATEWAY OLED melalui painlessMesh serta uji bypass mute GPIO14) telah terverifikasi secara fisik, sedangkan perakitan final tombol fisik mute, buzzer, dan relay kipas masih dalam penyelesaian untuk demonstrasi presentasi. Proyek ini bukan pengendali keselamatan industri. Terima kasih kepada dosen dan asisten praktikum atas materi dan pendampingan.",
+  "preface": "Laporan ini menjelaskan rancangan, implementasi perangkat lunak, dan hasil integrasi fisik perangkat keras CoolMesh RTOS untuk pembelajaran sistem waktu nyata dan IoT. Susunan laporan mengikuti template proyek akhir: Introduction, Implementation, Testing and Evaluation, Conclusion, References, serta lampiran skematik, dokumentasi hardware, dan bukti pengujian. Jalur fisik dua node ESP32 (EDGE DHT22 + MC-38 + BLE GATT + CPU scaling menuju GATEWAY OLED, tombol mute, buzzer aktif, dan relay kipas DC 5 V melalui painlessMesh channel 11) serta koneksi Wi-Fi + HTTPS TLS terautentikasi ke dashboard Flask (telemetry live dan kontrol fan_override ber-ack) telah terverifikasi pada 8 dan 14 Desember 2026. Broker MQTT eksternal dan akun Blynk nyata tetap opsional dan belum diuji. Proyek ini bukan pengendali keselamatan industri. Terima kasih kepada dosen dan asisten praktikum atas materi dan pendampingan.",
   "flow": [
     "DHT22 + MC-38 -> Edge: baca sensor, validasi, CPU scaling",
     "sensorQueue -> MeshCommTask -> painlessMesh -> Gateway",
@@ -31,8 +31,8 @@
     "GATEWAY ESP32 (3.3 V logic)",
     "GPIO21 -> OLED SDA; GPIO22 -> OLED SCL; I2C 0x3C",
     "GPIO14 -> tombol mute -> GND; INPUT_PULLUP",
-    "GPIO26 -> IN modul relay kompatibel 3.3 V (active LOW)",
-    "GPIO27 -> driver buzzer; bukan beban besar langsung GPIO",
+    "GPIO26 -> LED seri -> IN modul relay active LOW (kaki panjang LED ke relay)",
+    "GPIO27 -> kaki + buzzer aktif; kaki - ke GND (HIGH = bunyi)",
     "+DC kipas -> sekering -> COM relay; NO -> +kipas; -kipas -> -DC",
     "Catu modul sesuai datasheet; GND kontrol bersama bila non-isolated",
     "USB untuk ESP32; jangan sambungkan mains/kompresor pada breadboard"
@@ -40,9 +40,9 @@
   "slides": [
     {
       "title": "CoolMesh RTOS | Kelompok 15",
-      "bullets": ["Prototipe dua ESP32: edge sensor dan gateway aktuator", "EDGE (DHT22 + MC-38) -> painlessMesh -> GATEWAY (OLED) terverifikasi", "Tahap berikutnya: finalisasi tombol fisik mute, buzzer, dan relay kipas"],
+      "bullets": ["Prototipe dua ESP32: edge sensor dan gateway aktuator", "EDGE (DHT22 + MC-38 + BLE) -> painlessMesh -> GATEWAY (OLED, mute, buzzer, relay kipas 5 V)", "Terverifikasi fisik: rangkaian penuh (8 Des) + BLE GATT & HTTPS TLS dashboard live (14 Des)"],
       "speaker": "Ferdyano",
-      "notes": "Perkenalkan anggota Kelompok 15 sesuai nama dan NPM pada slide. CoolMesh dirancang sebagai demonstrator tegangan rendah, bukan sistem keselamatan industri. Jalur dua node dari EDGE ke GATEWAY OLED melalui painlessMesh telah terverifikasi secara fisik, sedangkan perakitan final aktuator (tombol fisik mute, buzzer, dan relay kipas) masih dalam tahap penyelesaian."
+      "notes": "Perkenalkan anggota Kelompok 15 sesuai nama dan NPM pada slide. CoolMesh dirancang sebagai demonstrator pendinginan tegangan rendah, bukan sistem keselamatan industri. Jalur fisik penuh dua node dari EDGE ke GATEWAY beserta BLE GATT dan koneksi HTTPS TLS live menuju dashboard Flask telah terverifikasi pada perangkat."
     },
     {
       "title": "Introduction | Masalah dan solusi",
@@ -53,16 +53,16 @@
     {
       "title": "Implementation | Alur terkini",
       "image": "docs/images/current_flow.png",
-      "caption": "Alur perangkat lunak yang diimplementasikan; integrasi awal dua node telah diuji via painlessMesh.",
+      "caption": "Alur perangkat lunak yang diimplementasikan; integrasi dua node via painlessMesh dan dashboard HTTPS telah diuji fisik.",
       "speaker": "Nicholas Edmund Tanaka",
-      "notes": "Edge mengirim data sensor melalui queue dan painlessMesh. Gateway memvalidasi paket, menilai fault serta durasi pintu, lalu memperbarui output dan telemetry. Jalur dashboard memakai HTTPS atau MQTT TLS terautentikasi bila dikonfigurasi. Tidak ada broker kontrol publik plaintext."
+      "notes": "Edge mengirim data sensor melalui queue dan painlessMesh. Gateway memvalidasi paket, menilai fault serta durasi pintu, lalu memperbarui output lokal dan telemetry HTTPS TLS ke dashboard. Tidak ada broker kontrol publik plaintext."
     },
     {
       "title": "Implementation | Wiring tegangan rendah",
       "image": "docs/images/current_wiring.png",
-      "caption": "Rancangan wiring tegangan rendah. Jalur sensor EDGE dan OLED GATEWAY telah diuji; aktuator relay/buzzer menyusul.",
+      "caption": "Skematik wiring tegangan rendah dua node yang telah dirakit dan diuji (dengan LED seri pada jalur IN relay GPIO26).",
       "speaker": "Nicholas Edmund Tanaka",
-      "notes": "Jelaskan GPIO4 untuk DHT22, GPIO33 untuk kontak pintu, OLED pada GPIO21 dan GPIO22, relay active LOW pada GPIO26, buzzer melalui driver GPIO27, dan tombol mute GPIO14. Input ESP32 hanya 3.3 volt. Beban kipas memakai catu terpisah sesuai rating, tidak ditenagai oleh pin GPIO."
+      "notes": "Jelaskan GPIO4 untuk DHT22, GPIO33 untuk kontak pintu MC-38, OLED pada GPIO21 dan GPIO22, relay active LOW pada GPIO26 lewat satu LED seri agar logika 3.3 V dapat memutus koil 5 V, buzzer aktif pada GPIO27, dan tombol mute pada GPIO14. Input ESP32 hanya 3.3 volt dan seluruh rangkaian menggunakan tegangan DC rendah."
     },
     {
       "title": "Implementation | Pemetaan modul",
@@ -83,11 +83,18 @@
       "notes": "Jangan mematikan verifikasi sertifikat untuk menyelesaikan masalah koneksi. Bedakan kredensial operator dan gateway. Mode demo hanya untuk antarmuka dan tidak boleh dipresentasikan sebagai telemetry hardware. Data live tidak boleh menimpa demo dan tombol demo tidak boleh menerbitkan kontrol ke perangkat."
     },
     {
-      "title": "Hardware | Integrasi dua node",
-      "image": "docs/images/hardware_oled_online.jpg",
-      "caption": "OLED GATEWAY menampilkan COOLMESH ONLINE dengan telemetry live dari EDGE via painlessMesh (29.8 C, 48.6%).",
+      "title": "Hardware | Rangkaian lengkap dua node",
+      "image": "docs/images/hardware_overview.jpg",
+      "caption": "Rangkaian fisik lengkap: EDGE (DHT22 + MC-38) dan GATEWAY (OLED SSD1306, tombol mute, buzzer, LED seri + relay, kipas 5 V).",
       "speaker": "Nicholas Edmund Tanaka",
-      "notes": "Foto ini menunjukkan hasil integrasi fisik tahap awal dua node ESP32: EDGE membaca DHT22 dan sensor pintu MC-38 lalu mengirimkannya via painlessMesh ke GATEWAY yang menampilkan COOLMESH ONLINE pada layar OLED SSD1306. Bypass input mute GPIO14 juga telah diuji dan menampilkan ALARM MUTED. Pemasangan final tombol fisik mute, buzzer, dan relay kipas masih dilanjutkan sebelum demo presentasi."
+      "notes": "Foto ini menampilkan rangkaian fisik lengkap CoolMesh yang telah dirakit dan diuji bersama node edge. Jalur sensor EDGE, painlessMesh channel 11, layar OLED GATEWAY, tombol mute fisik GPIO14, buzzer aktif, relay active LOW dengan LED seri, dan kipas 5 V semuanya berjalan sesuai pengujian 8 dan 14 Desember 2026."
+    },
+    {
+      "title": "Hardware | OLED Gateway & status AMAN",
+      "image": "docs/images/hardware_gateway_online_aman.jpg",
+      "caption": "Tampilan OLED GATEWAY dari dekat saat menerima telemetry live EDGE_01 (COOLMESH ONLINE, AMAN).",
+      "speaker": "David Alexander",
+      "notes": "OLED SSD1306 pada alamat I2C 0x3C menampilkan status COOLMESH ONLINE, suhu dan kelembapan aktual dari EDGE_01, batas suhu BLE, status pintu, status kipas, serta status alarm atau AMAN."
     },
     {
       "title": "Testing and Evaluation | Acceptance",
@@ -97,15 +104,15 @@
     },
     {
       "title": "Testing and Evaluation | Batas bukti",
-      "bullets": ["Hasil software dan uji fisik awal tercatat pada lampiran hasil aktual", "Terverifikasi fisik: EDGE (DHT22, MC-38), painlessMesh, OLED GATEWAY, bypass mute", "Belum selesai fisik: tombol fisik mute, buzzer, relay kipas, BLE nyata", "Kalibrasi, daya, dan integrasi cloud nyata belum dibuktikan", "Video lama adalah arsip, bukan acceptance terkini"],
+      "bullets": ["Terverifikasi fisik (8 Des): EDGE (DHT22, MC-38), Mesh, OLED, mute, buzzer, relay + kipas 5 V, fail-safe", "Terverifikasi fisik (14 Des): BLE GATT (MAX:32/25, tolak invalid, CPU 80<->240 MHz, re-advertising)", "Terverifikasi fisik (14 Des): Wi-Fi + HTTPS TLS Dashboard live & kontrol fan_override ber-ack", "Belum dibuktikan fisik: broker MQTT eksternal, akun Blynk nyata, kalibrasi sensor, pengukuran daya", "Video MP4 lama adalah arsip; bukti terkini tercatat di Appendix C & video demo 8 Des"],
       "speaker": "Tubagus Dafa Izza Fariz",
-      "notes": "Sebutkan hanya hasil yang tercantum pada lampiran hasil aktual hasil generator. Integrasi fisik dua node dari sensor EDGE ke layar OLED GATEWAY melalui painlessMesh serta bypass mute telah terverifikasi, sementara aktuator tombol fisik, buzzer, relay kipas, dan cloud nyata masih perlu dilengkapi sebelum demonstrasi final."
+      "notes": "Sebutkan hanya hasil yang benar-benar terverifikasi di Appendix C. Seluruh 7 modul inti plus jalur Wi-Fi/HTTPS TLS live ke dashboard Flask sudah teruji pada perangkat fisik. Broker MQTT eksternal, akun Blynk nyata, kalibrasi DHT22, dan pengukuran konsumsi daya tidak diklaim karena belum diukur."
     },
     {
       "title": "Conclusion | Ruang lingkup dan pengumpulan",
-      "bullets": ["Prototipe dua node dengan kebijakan fault dan pemetaan 7 modul inti", "Terverifikasi fisik: EDGE (DHT22 + MC-38) -> Mesh -> GATEWAY OLED + bypass mute", "PDF, DOCX, source, README, slide, dan foto OLED live tersedia", "Tindak lanjut: perakitan final tombol mute, buzzer, relay kipas untuk demo", "Nama repository yang dituju: IOT15-CoolMesh"],
+      "bullets": ["Prototipe dua node dengan kebijakan fault, 7 modul inti, dan jalur Wi-Fi/HTTPS TLS", "Terverifikasi fisik: sensor, Mesh, aktuator lokal, BLE GATT, dan dashboard HTTPS ber-ack", "PDF, DOCX, source, README, slide, foto rangkaian lengkap, dan video demo tersedia", "Batas klaim: bukan sistem keselamatan industri; MQTT eksternal, Blynk, dan daya belum diuji", "Repository publik: https://github.com/Ferdyano01/IOT15-CoolMesh"],
       "speaker": "Ferdyano",
-      "notes": "Kesimpulannya, rancangan, kode, dan integrasi awal dua node CoolMesh telah menyatukan pembelajaran RTOS dan IoT. Jalur sensor EDGE ke OLED GATEWAY melalui painlessMesh sudah terbukti berjalan, sementara perakitan final tombol fisik mute, buzzer, dan relay kipas akan diselesaikan untuk demonstrasi presentasi. Terima kasih."
+      "notes": "Kesimpulannya, CoolMesh telah menyatukan rancangan, kode, pengujian software, dan verifikasi hardware dua node ESP32 secara lengkap dari sensor hingga aktuator lokal, BLE GATT, serta dashboard HTTPS terautentikasi. Repository publik pengumpulan tersedia di github.com/Ferdyano01/IOT15-CoolMesh. Terima kasih."
     }
   ]
 }

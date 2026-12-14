@@ -193,16 +193,29 @@ void DisplayTask(void*) {
 void CloudTask(void*) {
     uint32_t lastPublish = 0;
     uint32_t lastRetry = 0;
+    uint32_t lastDiag = 0;
     bool clockStarted = false;
+    bool wifiLogged = false;
+    bool ntpLogged = false;
+    bool httpsLogged = false;
     const String clientId = "CoolMesh-" + String(uint32_t(ESP.getEfuseMac()), HEX);
     for (;;) {
         if (WiFi.status() == WL_CONNECTED) {
+            if (!wifiLogged) {
+                Serial.printf("[Cloud] WiFi terhubung IP=%s ch=%d rssi=%d\n",
+                              WiFi.localIP().toString().c_str(), WiFi.channel(), WiFi.RSSI());
+                wifiLogged = true;
+            }
             if (!clockStarted) {
-                configTime(0, 0, "pool.ntp.org", "time.nist.gov");
+                configTime(0, 0, "time.google.com", "time.nist.gov", "pool.ntp.org");
                 clockStarted = true;
             }
             // TLS needs a real clock for certificate validity checks.
             if (time(nullptr) >= 1700000000) {
+                if (!ntpLogged) {
+                    Serial.printf("[Cloud] NTP tersinkron epoch=%ld\n", static_cast<long>(time(nullptr)));
+                    ntpLogged = true;
+                }
 #if COOLMESH_BLYNK_ENABLED
                 if (Blynk.connected()) Blynk.run();
 #endif
@@ -254,17 +267,27 @@ void CloudTask(void*) {
                         WiFiClientSecure transport;
                         transport.setCACert(COOLMESH_ROOT_CA);
                         HTTPClient http;
-                        http.setConnectTimeout(1000);
-                        http.setTimeout(1000);
+                        http.setConnectTimeout(3000);
+                        http.setTimeout(3000);
                         if (http.begin(transport, COOLMESH_HTTP_URL)) {
                             http.addHeader("Content-Type", "application/json");
                             http.addHeader("Authorization", "Bearer " + String(COOLMESH_API_TOKEN));
                             const int code = http.POST(reinterpret_cast<uint8_t*>(buffer), size);
                             if (code == 200 && http.getSize() > 0 && http.getSize() <= 384) {
+                                if (!httpsLogged) {
+                                    Serial.println("[HTTPS] Telemetry diterima dashboard (200 OK).");
+                                    httpsLogged = true;
+                                }
                                 const String response = http.getString();
                                 if (response.length() <= 1024)
                                     applyControlPayload(response.c_str(), response.length());
-                            } else Serial.printf("[HTTPS] Rejected/failed: %d\n", code);
+                            } else {
+                                httpsLogged = false;
+                                char err[96] = {};
+                                const int sslErr = transport.lastError(err, sizeof(err));
+                                Serial.printf("[HTTPS] Rejected/failed: %d ssl=%d (%s) heap=%u maxblk=%u\n",
+                                              code, sslErr, err, ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+                            }
                             http.end();
                         }
                     }
@@ -280,6 +303,12 @@ void CloudTask(void*) {
                     }
 #endif
                 }
+            }
+        } else {
+            wifiLogged = false;
+            if (strlen(COOLMESH_WIFI_SSID) && millis() - lastDiag >= 5000) {
+                lastDiag = millis();
+                Serial.printf("[Cloud] Menunggu WiFi (status=%d)\n", static_cast<int>(WiFi.status()));
             }
         }
         vTaskDelay(pdMS_TO_TICKS(20));
@@ -335,12 +364,20 @@ void setup() {
         WiFi.begin(COOLMESH_WIFI_SSID, COOLMESH_WIFI_PASSWORD);
         const uint32_t started = millis();
         while (WiFi.status() != WL_CONNECTED && millis() - started < 10000) delay(100);
+        Serial.printf("[WiFi] Setup status=%d IP=%s ch=%d\n",
+                      static_cast<int>(WiFi.status()), WiFi.localIP().toString().c_str(), WiFi.channel());
     }
     const int channel = WiFi.status() == WL_CONNECTED ? WiFi.channel() : COOLMESH_MESH_CHANNEL;
     Serial.printf("[Mesh] Channel %d; konfigurasi Edge harus sama.\n", channel);
     mesh.setDebugMsgTypes(ERROR | STARTUP);
     mesh.init("CoolMeshNet", COOLMESH_MESH_PASSWORD, &userScheduler, 5555, WIFI_AP_STA, channel);
-    if (strlen(COOLMESH_WIFI_SSID)) mesh.stationManual(COOLMESH_WIFI_SSID, COOLMESH_WIFI_PASSWORD);
+    if (strlen(COOLMESH_WIFI_SSID)) {
+        mesh.stationManual(COOLMESH_WIFI_SSID, COOLMESH_WIFI_PASSWORD);
+        mesh.setHostname("CoolMesh-Gateway");
+        mesh.setRoot(true);
+        mesh.setContainsRoot(true);
+        WiFi.begin(COOLMESH_WIFI_SSID, COOLMESH_WIFI_PASSWORD);
+    }
     mesh.onReceive(receivedCallback);
     require(xTaskCreatePinnedToCore(MeshTask, "MeshTask", 6144, nullptr, 2,
                                    nullptr, 0) == pdPASS, "Mesh task gagal.");

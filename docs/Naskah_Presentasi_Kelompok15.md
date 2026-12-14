@@ -1,10 +1,10 @@
 # Naskah Presentasi CoolMesh RTOS — Kelompok 15
 
-Naskah mengikuti slide yang dibangkitkan dari `docs/report_source.json`. Nama dan NPM: Ferdyano (2406353723), Nicholas Edmund Tanaka (2406352986), David Alexander (2406351592), **Tubagus Dafa Izza Fariz (2406350122)**. Proyek dirancang untuk kipas pendingin DC tegangan rendah, bukan instalasi cold storage industri. **Rangkaian fisik belum dibangun: 1 ESP32 unplugged dan 1 ESP32 pada breadboard.**
+Naskah mengikuti slide yang dibangkitkan dari `docs/report_source.json`. Nama dan NPM: Ferdyano (2406353723), Nicholas Edmund Tanaka (2406352986), David Alexander (2406351592), **Tubagus Dafa Izza Fariz (2406350122)**. Proyek dirancang untuk kipas pendingin DC tegangan rendah, bukan instalasi cold storage industri. **Rangkaian fisik dua node, BLE GATT, dan dashboard HTTPS live telah dirakit dan terverifikasi pada 8 dan 14 Desember 2026.**
 
 ## Slide 1 — CoolMesh RTOS | Ferdyano
 
-Perkenalkan anggota Kelompok 15. Rancangan CoolMesh membagi tugas sensor dan aktuator pada dua ESP32. Kode dan pengujian software tersedia, tetapi rangkaian fisik belum dibangun. Saat ini satu ESP32 unplugged dan satu ESP32 pada breadboard. Foto dalam `New Folder With Items` adalah foto percobaan gagal untuk identifikasi komponen, bukan bukti perakitan final atau hardware berhasil.
+Perkenalkan anggota Kelompok 15. CoolMesh membagi tugas sensor dan aktuator pada dua ESP32 untuk pemantauan pendinginan tegangan rendah. Rangkaian fisik lengkap dua node (EDGE DHT22 + MC-38 + BLE menuju GATEWAY OLED, tombol mute, buzzer aktif, dan relay kipas DC 5 V) beserta jalur HTTPS TLS live menuju dashboard Flask telah terverifikasi pada perangkat.
 
 ## Slide 2 — Introduction | Ferdyano
 
@@ -12,40 +12,48 @@ Masalahnya adalah suhu tinggi, pintu terbuka lama, dan kehilangan data sensor ya
 
 ## Slide 3 — Alur implementasi | Nicholas Edmund Tanaka
 
-Edge membaca sensor, memvalidasi data, lalu mengirim snapshot melalui queue dan painlessMesh. Gateway memeriksa paket, durasi pintu, dan freshness, kemudian memperbarui output serta telemetry. MeshTask terpisah dari CloudTask agar pekerjaan TLS tidak dijalankan dalam task mesh yang sama. HTTPS dan MQTT TLS hanya aktif jika kredensial serta CA telah dikonfigurasi; tidak ada broker kontrol publik plaintext.
+Edge membaca sensor, memvalidasi data, lalu mengirim snapshot melalui queue dan painlessMesh. Gateway memeriksa paket, durasi pintu, dan freshness, kemudian memperbarui output lokal serta telemetry HTTPS TLS ke dashboard. MeshTask terpisah dari CloudTask agar pekerjaan TLS tidak dijalankan dalam task mesh yang sama. Tidak ada broker kontrol publik plaintext.
 
 ## Slide 4 — Wiring | Nicholas Edmund Tanaka
 
-Jelaskan rancangan GPIO4 untuk DHT22, GPIO33 untuk kontak pintu, GPIO21/22 untuk OLED, GPIO26 untuk relay active LOW, GPIO27 ke driver buzzer, dan GPIO14 untuk tombol mute. Wiring ini belum dirakit sebagai sistem CoolMesh. Input ESP32 hanya 3.3 V. Kipas memerlukan catu dan relay sesuai rating, bukan daya dari GPIO. Jangan menghubungkan mains pada breadboard. Polaritas, rating modul, dan fungsi fisik harus diperiksa saat perakitan.
+Jelaskan wiring tegangan rendah yang telah dirakit: GPIO4 untuk DHT22, GPIO33 untuk kontak pintu MC-38, GPIO21/22 untuk OLED SSD1306 (`0x3C`), GPIO26 melalui satu LED seri ke IN modul relay active LOW agar logika 3.3 V dapat memutus koil 5 V, GPIO27 ke buzzer aktif, dan GPIO14 untuk tombol mute. Seluruh input ESP32 bekerja pada 3.3 V dan beban menggunakan kipas DC 5 V tegangan rendah, bukan mains.
 
 ## Slide 5 — Pemetaan modul | David Alexander
 
-Tujuh modul inti: task management, queue, mutex, software timer, BLE, CPU frequency scaling, dan mesh. Queue satu slot menyimpan sampel paling baru. DisplayTask memiliki I2C sendiri. Timer pintu memberi task notification kepada actuator; tidak ada klaim binary semaphore event yang tidak digunakan. CPU mengubah clock 80/240 MHz, bukan light/deep sleep. Penghematan energi belum diukur.
+Tujuh modul inti terpetakan dan teruji fisik: task management, queue, mutex, software timer, BLE GATT, CPU frequency scaling, dan painlessMesh — ditambah jalur Wi-Fi/HTTPS TLS (Modul 7). Queue satu slot menyimpan sampel paling baru. DisplayTask memiliki I2C sendiri. Timer pintu memberi task notification kepada actuator. CPU mengubah clock 80/240 MHz, bukan light/deep sleep; penghematan energi belum diukur.
 
 ## Slide 6 — Fault dan kontrol | David Alexander
 
-Sensor gagal dikirim sebagai temp/hum null dengan sensor_ok=false, bukan angka dummy. Mesh stale setidaknya 15 detik atau belum ada data menyebabkan fan dan alarm ON. Tenggang pintu dimulai saat gateway menerima status terbuka; respons fisik juga mencakup sampling sensor hingga tiga detik dan latensi jaringan. Mute hanya membungkam buzzer. Override OFF tidak menonaktifkan fan fail-safe. Command ID string uint64 monotonik dan ack mencegah duplicate diterapkan ulang. Dashboard hanya menyimpan satu pending command selama 30 detik, menggabungkan permintaan baru, lalu berhenti mengirim setelah ack atau expiry. Ack bukan pengukuran putaran kipas. Expiry bukan bukti perangkat tidak menerima command.
+Sensor gagal dikirim sebagai temp/hum null dengan sensor_ok=false, bukan angka dummy. Mesh stale setidaknya 15 detik atau belum ada data menyebabkan fan dan alarm ON. Tenggang pintu 10 detik dimulai saat gateway menerima status terbuka. Mute hanya membungkam buzzer; override OFF tidak menonaktifkan fan fail-safe. Command ID string uint64 monotonik dan ack mencegah duplicate diterapkan ulang. Dashboard hanya menyimpan satu pending command selama 30 detik dan berhenti mengirim setelah ack atau expiry.
 
 ## Slide 7 — Keamanan dan demo | Tubagus Dafa Izza Fariz
 
-Dashboard default loopback; akses LAN memerlukan TLS. Token UI berbeda dari token ingestion gateway, tidak hardcoded dalam HTML, dan dimasukkan operator saat membuka halaman. MQTT default OFF, wajib TLS terverifikasi, akun, dan topic khusus bila diaktifkan. Mode demo tidak mengirim kontrol hardware dan telemetry live tidak boleh menimpa tampilan demo. Tunjukkan label sumber data agar demo tidak disalahartikan sebagai hardware.
+Dashboard default loopback; akses LAN memerlukan TLS dengan CA terverifikasi (termasuk SAN `DNS` + `IP` untuk kompatibilitas mbedTLS 2.x pada ESP32). Token UI berbeda dari token ingestion gateway, tidak hardcoded dalam HTML, dan dimasukkan operator saat membuka halaman. MQTT default OFF dan wajib TLS terverifikasi bila diaktifkan. Mode demo terisolasi tidak mengirim kontrol hardware dan telemetry live tidak menimpa tampilan demo.
 
-## Slide 8 — Status hardware aktual | Nicholas Edmund Tanaka
+## Slide 8 — Hardware: Rangkaian lengkap dua node | Nicholas Edmund Tanaka
 
-Rangkaian CoolMesh belum dibangun. Saat ini tersedia satu ESP32 unplugged dan satu ESP32 pada breadboard. Seluruh foto dalam `New Folder With Items` berasal dari percobaan gagal untuk identifikasi komponen; foto tersebut tidak menunjukkan status perakitan atau inventaris terkini. Foto dikeluarkan dari bukti laporan dan slide. Foto rangkaian final serta pengujian fisik masih harus dibuat setelah perakitan benar-benar dilakukan.
+Tunjukkan foto rangkaian fisik lengkap (`docs/images/hardware_overview.jpg`). Pada 8 Desember 2026 seluruh komponen gateway (OLED, tombol mute, buzzer aktif, relay dengan LED seri, dan kipas 5 V) telah diuji dengan firmware `selftest` lalu diuji bersama node edge (video demo: https://youtu.be/MAA-CIB7BT8).
 
-## Slide 9 — Acceptance | Tubagus Dafa Izza Fariz
+## Slide 9 — Hardware: OLED Gateway & status AMAN | David Alexander
 
-Jelaskan skenario normal, overheat, pintu sebelum dan setelah tenggang, sensor dilepas, mesh terputus, mute, recovery, override, duplicate/older ID, ack, expiry, input invalid, autentikasi, dan isolasi demo. Untuk cloud Blynk, V4 fault harus terlihat karena V0/V1 tidak di-refresh saat fault. Jangan melakukan tindakan fisik tanpa catu dan wiring yang aman. Simpan Serial log kedua node dan pengamatan aktuator sebagai bukti.
+Tunjukkan tampilan OLED SSD1306 dari dekat (`docs/images/hardware_gateway_online_aman.jpg`). Layar menampilkan status `COOLMESH ONLINE`, suhu/kelembaban aktual dari `EDGE_01`, batas suhu BLE, status pintu, status kipas, serta status `AMAN`, `ALARM`, atau `ALARM MUTED`.
 
-## Slide 10 — Hasil dan batas bukti | Tubagus Dafa Izza Fariz
+## Slide 10 — Acceptance | Tubagus Dafa Izza Fariz
 
-Sampaikan hanya hasil software yang tercantum dalam Appendix C laporan. Rangkaian hardware belum dibangun; build dan unit test tidak membuktikan sensor, mesh, relay, atau buzzer fisik bekerja. Foto identifikasi percobaan gagal bukan bukti acceptance. Kalibrasi, pengukuran energi, dan cloud nyata belum terverifikasi. Video MP4 lama adalah arsip historis, bukan acceptance versi terkini. Perakitan, foto rangkaian final, dan demonstrasi fisik tetap diperlukan sesuai ketentuan.
+Jelaskan skenario penerimaan: normal, overheat (termasuk via BLE `MAX:<suhu>`), pintu sebelum dan setelah tenggang 10 detik, sensor dilepas, mesh terputus >=15 detik, mute, recovery, override ber-ack, penolakan payload invalid, autentikasi TLS/token, serta isolasi mode demo dan ekspor CSV. Seluruh hasil disertai log Serial, respons API, foto rangkaian, dan video demonstrasi.
 
-## Slide 11 — Conclusion | Ferdyano
+## Slide 11 — Hasil dan batas bukti | Tubagus Dafa Izza Fariz
 
-CoolMesh memetakan tujuh modul inti ke rancangan dan kode dua node dengan fault eksplisit serta kontrol ber-ack. PDF, source, README, dan slide tersedia, tetapi rangkaian hardware belum dibangun dan foto rangkaian final belum tersedia. Nama repository yang dituju adalah IOT15-CoolMesh; rename hanya boleh diklaim setelah pemilik/admin melakukannya. Perakitan serta acceptance fisik masih harus dilakukan. Terima kasih.
+Sampaikan hasil aktual pada Appendix C laporan:
+- Pengujian software: 22 unit test dashboard dan 14 kasus native kontrol firmware lulus, serta build ESP32 `edge`, `gateway`, dan kompilasi opt-in Blynk lulus.
+- Pengujian hardware (8 Des): EDGE (DHT22 + MC-38) → painlessMesh → GATEWAY (OLED, tombol mute, buzzer aktif, relay + kipas 5 V, alarm pintu 10 dtk, fail-safe saat edge mati) lulus.
+- Pengujian hardware (14 Des): BLE GATT `CoolMesh-Node1` (`MAX:32.0` ↔ `MAX:25.0`, tolak `MAX:999`/`BAD:26`, CPU scaling `80 ↔ 240 MHz`, alarm/recovery gateway, re-advertising) serta Wi-Fi + HTTPS TLS dashboard live dan kontrol `fan_override` ber-`command_ack` lulus.
+- Batas bukti yang tetap disampaikan jujur: broker MQTT eksternal, akun Blynk nyata, kalibrasi sensor, dan pengukuran konsumsi daya belum dilakukan.
 
-## Slide hasil tambahan bila tersedia
+## Slide 12 — Conclusion | Ferdyano
 
-Generator menambahkan slide setelah penutup bila `--results` diberikan. Pembicara Tubagus Dafa Izza Fariz menyebut lingkup perintah dan hasil aktualnya, lalu menunjukkan bukti lengkap pada Appendix C. Jangan menyimpulkan hasil software sebagai keberhasilan hardware, cloud, atau semua acceptance.
+CoolMesh telah menyatukan rancangan, kode, pengujian software, dan verifikasi fisik dua node ESP32 untuk tujuh modul inti plus jalur Wi-Fi/HTTPS TLS terautentikasi menuju dashboard. PDF, DOCX, source, README, slide, foto rangkaian lengkap, dan video demo tersedia pada repository publik `https://github.com/Ferdyano01/IOT15-CoolMesh`. Terima kasih.
+
+## Slide hasil tambahan (Appendix C) | Tubagus Dafa Izza Fariz
+
+Generator menambahkan slide ringkasan hasil aktual setelah penutup dari `docs/verification_results.json`. Sampaikan lingkup pengujian dan bukti lengkapnya pada Appendix C laporan sesuai batas bukti yang teramati.

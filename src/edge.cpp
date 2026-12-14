@@ -7,6 +7,9 @@
 #include <BLEUtils.h>
 #include "config.h"
 #include "control_logic.h"
+#include "firmware_common.h"
+
+using coolmesh::require;
 
 constexpr uint8_t DhtPin = 4;
 constexpr uint8_t DoorPin = 33;
@@ -30,12 +33,6 @@ struct SensorData {
     uint32_t heap;
     uint32_t cpuMhz;
 };
-
-static void require(bool ok, const char* reason) {
-    if (ok) return;
-    Serial.printf("[FATAL] %s\n", reason);
-    for (;;) delay(1000);
-}
 
 void heartbeatCallback(TimerHandle_t) {
     digitalWrite(HeartbeatPin, !digitalRead(HeartbeatPin));
@@ -92,7 +89,7 @@ void MeshCommTask(void*) {
         mesh.update();
         if (xQueueReceive(sensorQueue, &data, 0) == pdPASS) {
             StaticJsonDocument<384> doc;
-            doc["node"] = "EDGE_01";
+            doc["node"] = coolmesh::EdgeNodeId;
             if (data.sensorOk) {
                 doc["temp"] = data.temperature;
                 doc["hum"] = data.humidity;
@@ -116,8 +113,7 @@ void MeshCommTask(void*) {
 
 void setup() {
     Serial.begin(115200);
-    require(strlen(COOLMESH_MESH_PASSWORD) >= 8 && strlen(COOLMESH_MESH_PASSWORD) <= 63,
-            "Atur password mesh acak 8-63 karakter di include/secrets.h.");
+    coolmesh::requireMeshPassword();
     pinMode(DoorPin, INPUT_PULLUP);
     pinMode(HeartbeatPin, OUTPUT);
     dht.begin();
@@ -139,7 +135,7 @@ void setup() {
     BLEDevice::getAdvertising()->start();
 
     mesh.setDebugMsgTypes(ERROR | STARTUP);
-    mesh.init("CoolMeshNet", COOLMESH_MESH_PASSWORD, &userScheduler, 5555,
+    mesh.init(coolmesh::MeshPrefix, COOLMESH_MESH_PASSWORD, &userScheduler, coolmesh::MeshPort,
               WIFI_AP_STA, COOLMESH_MESH_CHANNEL);
     require(xTaskCreatePinnedToCore(MeshCommTask, "MeshCommTask", 6144, nullptr,
                                    2, nullptr, 0) == pdPASS, "Mesh task gagal.");

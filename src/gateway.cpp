@@ -11,9 +11,12 @@
 #include <Adafruit_SSD1306.h>
 #include <time.h>
 #include "control_logic.h"
+#include "firmware_common.h"
 #if COOLMESH_BLYNK_ENABLED
 #include <BlynkSimpleEsp32_SSL.h>
 #endif
+
+using coolmesh::require;
 
 constexpr uint8_t RelayPin = 26;
 constexpr uint8_t BuzzerPin = 27;
@@ -42,12 +45,6 @@ struct SystemState {
     uint32_t edgeCpuMhz = 0;
 };
 SystemState state;
-
-static void require(bool ok, const char* reason) {
-    if (ok) return;
-    Serial.printf("[FATAL] %s\n", reason);
-    for (;;) delay(1000);
-}
 
 SystemState snapshot() {
     // All holders perform bounded memory updates only, never network/I2C work.
@@ -92,7 +89,7 @@ void doorGraceCallback(TimerHandle_t) {
 void receivedCallback(uint32_t, String& message) {
     StaticJsonDocument<384> doc;
     if (deserializeJson(doc, message) ||
-        strcmp(doc["node"] | "", "EDGE_01") != 0 ||
+        strcmp(doc["node"] | "", coolmesh::EdgeNodeId) != 0 ||
         !doc["sensor_ok"].is<bool>() || !doc["door"].is<int>() ||
         !doc["limit"].is<float>()) return;
     const int door = doc["door"].as<int>();
@@ -190,7 +187,7 @@ void DisplayTask(void*) {
     }
 }
 
-void CloudTask(void*) {
+struct CloudStatus {
     uint32_t lastPublish = 0;
     uint32_t lastRetry = 0;
     uint32_t lastDiag = 0;
@@ -198,119 +195,147 @@ void CloudTask(void*) {
     bool wifiLogged = false;
     bool ntpLogged = false;
     bool httpsLogged = false;
+};
+
+// Fills buffer with the telemetry JSON sent to the dashboard and MQTT; returns its length.
+size_t buildTelemetry(const SystemState& s, const coolmesh::Outputs& outputs,
+                      char* buffer, size_t capacity) {
+    StaticJsonDocument<768> doc;
+    doc["node"] = coolmesh::EdgeNodeId;
+    if (!outputs.fault) {
+        doc["temp"] = s.sample.temp;
+        doc["hum"] = s.sample.hum;
+    } else {
+        doc["temp"] = nullptr;
+        doc["hum"] = nullptr;
+    }
+    doc["sensor_ok"] = s.sample.sensorOk && outputs.meshOnline;
+    doc["mesh_online"] = outputs.meshOnline;
+    doc["door"] = s.sample.doorOpen ? 1 : 0;
+    doc["limit"] = s.sample.limit;
+    doc["relay"] = outputs.relay ? 1 : 0;
+    doc["fan_override"] = s.fanOverride;
+    doc["alarm"] = outputs.alarm ? 1 : 0;
+    doc["muted"] = outputs.alarm && s.muted ? 1 : 0;
+    doc["heap"] = s.edgeHeap;
+    if (s.edgeCpuMhz) doc["cpu_mhz"] = s.edgeCpuMhz;
+    else doc["cpu_mhz"] = nullptr;
+    doc["rssi"] = WiFi.RSSI();
+    char ack[21];
+    snprintf(ack, sizeof(ack), "%llu", static_cast<unsigned long long>(s.commandAck));
+    doc["command_ack"] = ack;
+    return serializeJson(doc, buffer, capacity);
+}
+
+// POSTs telemetry over verified TLS. A 200 reply may carry a pending dashboard command.
+void postTelemetry(char* buffer, size_t size, bool& httpsLogged) {
+    WiFiClientSecure transport;
+    transport.setCACert(COOLMESH_ROOT_CA);
+    HTTPClient http;
+    http.setConnectTimeout(3000);
+    http.setTimeout(3000);
+    if (!http.begin(transport, COOLMESH_HTTP_URL)) return;
+    http.addHeader("Content-Type", "application/json");
+    http.addHeader("Authorization", "Bearer " + String(COOLMESH_API_TOKEN));
+    const int code = http.POST(reinterpret_cast<uint8_t*>(buffer), size);
+    if (code == 200 && http.getSize() > 0 && http.getSize() <= 384) {
+        if (!httpsLogged) {
+            Serial.println("[HTTPS] Telemetry diterima dashboard (200 OK).");
+            httpsLogged = true;
+        }
+        const String response = http.getString();
+        if (response.length() <= 1024)
+            applyControlPayload(response.c_str(), response.length());
+    } else {
+        httpsLogged = false;
+        char err[96] = {};
+        const int sslErr = transport.lastError(err, sizeof(err));
+        Serial.printf("[HTTPS] Rejected/failed: %d ssl=%d (%s) heap=%u maxblk=%u\n",
+                      code, sslErr, err, ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+    }
+    http.end();
+}
+
+#if COOLMESH_BLYNK_ENABLED
+void publishBlynk(const SystemState& s, const coolmesh::Outputs& outputs) {
+    if (!Blynk.connected()) return;
+    if (!outputs.fault) {
+        Blynk.virtualWrite(V0, s.sample.temp);
+        Blynk.virtualWrite(V1, s.sample.hum);
+    }
+    Blynk.virtualWrite(V2, s.sample.doorOpen ? 1 : 0);
+    Blynk.virtualWrite(V3, s.fanOverride ? 1 : 0);
+    Blynk.virtualWrite(V4, outputs.fault ? 1 : 0);
+}
+#endif
+
+void publishTelemetry(CloudStatus& cloud) {
+    const auto s = snapshot();
+    const auto outputs = coolmesh::evaluate(s.sample, millis(), s.fanOverride);
+    char buffer[768];
+    const size_t size = buildTelemetry(s, outputs, buffer, sizeof(buffer));
+    if (mqttEnabled && mqttClient.connected() &&
+        !mqttClient.publish(telemetryTopic.c_str(), reinterpret_cast<const uint8_t*>(buffer),
+                            static_cast<unsigned int>(size), false))
+        Serial.println("[MQTT] Publish gagal.");
+    if (httpEnabled) postTelemetry(buffer, size, cloud.httpsLogged);
+#if COOLMESH_BLYNK_ENABLED
+    publishBlynk(s, outputs);
+#endif
+}
+
+void reconnectClients(const String& clientId) {
+    if (mqttEnabled && !mqttClient.connected() &&
+        mqttClient.connect(clientId.c_str(), COOLMESH_MQTT_USERNAME, COOLMESH_MQTT_PASSWORD))
+        mqttClient.subscribe(controlTopic.c_str());
+#if COOLMESH_BLYNK_ENABLED
+    if (!Blynk.connected()) Blynk.connect(1000);
+#endif
+}
+
+void cloudStep(CloudStatus& cloud, const String& clientId) {
+    if (WiFi.status() != WL_CONNECTED) {
+        cloud.wifiLogged = false;
+        if (strlen(COOLMESH_WIFI_SSID) && millis() - cloud.lastDiag >= 5000) {
+            cloud.lastDiag = millis();
+            Serial.printf("[Cloud] Menunggu WiFi (status=%d)\n", static_cast<int>(WiFi.status()));
+        }
+        return;
+    }
+    if (!cloud.wifiLogged) {
+        Serial.printf("[Cloud] WiFi terhubung IP=%s ch=%d rssi=%d\n",
+                      WiFi.localIP().toString().c_str(), WiFi.channel(), WiFi.RSSI());
+        cloud.wifiLogged = true;
+    }
+    if (!cloud.clockStarted) {
+        configTime(0, 0, "time.google.com", "time.nist.gov", "pool.ntp.org");
+        cloud.clockStarted = true;
+    }
+    // TLS needs a real clock for certificate validity checks.
+    if (time(nullptr) < 1700000000) return;
+    if (!cloud.ntpLogged) {
+        Serial.printf("[Cloud] NTP tersinkron epoch=%ld\n", static_cast<long>(time(nullptr)));
+        cloud.ntpLogged = true;
+    }
+#if COOLMESH_BLYNK_ENABLED
+    if (Blynk.connected()) Blynk.run();
+#endif
+    if (millis() - cloud.lastRetry >= 5000) {
+        cloud.lastRetry = millis();
+        reconnectClients(clientId);
+    }
+    if (mqttEnabled) mqttClient.loop();
+    if (millis() - cloud.lastPublish >= 3000) {
+        cloud.lastPublish = millis();
+        publishTelemetry(cloud);
+    }
+}
+
+void CloudTask(void*) {
+    CloudStatus cloud;
     const String clientId = "CoolMesh-" + String(uint32_t(ESP.getEfuseMac()), HEX);
     for (;;) {
-        if (WiFi.status() == WL_CONNECTED) {
-            if (!wifiLogged) {
-                Serial.printf("[Cloud] WiFi terhubung IP=%s ch=%d rssi=%d\n",
-                              WiFi.localIP().toString().c_str(), WiFi.channel(), WiFi.RSSI());
-                wifiLogged = true;
-            }
-            if (!clockStarted) {
-                configTime(0, 0, "time.google.com", "time.nist.gov", "pool.ntp.org");
-                clockStarted = true;
-            }
-            // TLS needs a real clock for certificate validity checks.
-            if (time(nullptr) >= 1700000000) {
-                if (!ntpLogged) {
-                    Serial.printf("[Cloud] NTP tersinkron epoch=%ld\n", static_cast<long>(time(nullptr)));
-                    ntpLogged = true;
-                }
-#if COOLMESH_BLYNK_ENABLED
-                if (Blynk.connected()) Blynk.run();
-#endif
-                if (millis() - lastRetry >= 5000) {
-                    lastRetry = millis();
-                    if (mqttEnabled && !mqttClient.connected() &&
-                        mqttClient.connect(clientId.c_str(), COOLMESH_MQTT_USERNAME, COOLMESH_MQTT_PASSWORD))
-                        mqttClient.subscribe(controlTopic.c_str());
-#if COOLMESH_BLYNK_ENABLED
-                    if (!Blynk.connected()) Blynk.connect(1000);
-#endif
-                }
-                if (mqttEnabled) mqttClient.loop();
-                if (millis() - lastPublish >= 3000) {
-                    lastPublish = millis();
-                    const auto s = snapshot();
-                    const auto outputs = coolmesh::evaluate(s.sample, millis(), s.fanOverride);
-                    StaticJsonDocument<768> doc;
-                    doc["node"] = "EDGE_01";
-                    if (!outputs.fault) {
-                        doc["temp"] = s.sample.temp;
-                        doc["hum"] = s.sample.hum;
-                    } else {
-                        doc["temp"] = nullptr;
-                        doc["hum"] = nullptr;
-                    }
-                    doc["sensor_ok"] = s.sample.sensorOk && outputs.meshOnline;
-                    doc["mesh_online"] = outputs.meshOnline;
-                    doc["door"] = s.sample.doorOpen ? 1 : 0;
-                    doc["limit"] = s.sample.limit;
-                    doc["relay"] = outputs.relay ? 1 : 0;
-                    doc["fan_override"] = s.fanOverride;
-                    doc["alarm"] = outputs.alarm ? 1 : 0;
-                    doc["muted"] = outputs.alarm && s.muted ? 1 : 0;
-                    doc["heap"] = s.edgeHeap;
-                    if (s.edgeCpuMhz) doc["cpu_mhz"] = s.edgeCpuMhz;
-                    else doc["cpu_mhz"] = nullptr;
-                    doc["rssi"] = WiFi.RSSI();
-                    char ack[21];
-                    snprintf(ack, sizeof(ack), "%llu", static_cast<unsigned long long>(s.commandAck));
-                    doc["command_ack"] = ack;
-                    char buffer[768];
-                    const size_t size = serializeJson(doc, buffer, sizeof(buffer));
-                    if (mqttEnabled && mqttClient.connected() &&
-                        !mqttClient.publish(telemetryTopic.c_str(), reinterpret_cast<const uint8_t*>(buffer),
-                                            static_cast<unsigned int>(size), false))
-                        Serial.println("[MQTT] Publish gagal.");
-                    if (httpEnabled) {
-                        WiFiClientSecure transport;
-                        transport.setCACert(COOLMESH_ROOT_CA);
-                        HTTPClient http;
-                        http.setConnectTimeout(3000);
-                        http.setTimeout(3000);
-                        if (http.begin(transport, COOLMESH_HTTP_URL)) {
-                            http.addHeader("Content-Type", "application/json");
-                            http.addHeader("Authorization", "Bearer " + String(COOLMESH_API_TOKEN));
-                            const int code = http.POST(reinterpret_cast<uint8_t*>(buffer), size);
-                            if (code == 200 && http.getSize() > 0 && http.getSize() <= 384) {
-                                if (!httpsLogged) {
-                                    Serial.println("[HTTPS] Telemetry diterima dashboard (200 OK).");
-                                    httpsLogged = true;
-                                }
-                                const String response = http.getString();
-                                if (response.length() <= 1024)
-                                    applyControlPayload(response.c_str(), response.length());
-                            } else {
-                                httpsLogged = false;
-                                char err[96] = {};
-                                const int sslErr = transport.lastError(err, sizeof(err));
-                                Serial.printf("[HTTPS] Rejected/failed: %d ssl=%d (%s) heap=%u maxblk=%u\n",
-                                              code, sslErr, err, ESP.getFreeHeap(), ESP.getMaxAllocHeap());
-                            }
-                            http.end();
-                        }
-                    }
-#if COOLMESH_BLYNK_ENABLED
-                    if (Blynk.connected()) {
-                        if (!outputs.fault) {
-                            Blynk.virtualWrite(V0, s.sample.temp);
-                            Blynk.virtualWrite(V1, s.sample.hum);
-                        }
-                        Blynk.virtualWrite(V2, s.sample.doorOpen ? 1 : 0);
-                        Blynk.virtualWrite(V3, s.fanOverride ? 1 : 0);
-                        Blynk.virtualWrite(V4, outputs.fault ? 1 : 0);
-                    }
-#endif
-                }
-            }
-        } else {
-            wifiLogged = false;
-            if (strlen(COOLMESH_WIFI_SSID) && millis() - lastDiag >= 5000) {
-                lastDiag = millis();
-                Serial.printf("[Cloud] Menunggu WiFi (status=%d)\n", static_cast<int>(WiFi.status()));
-            }
-        }
+        cloudStep(cloud, clientId);
         vTaskDelay(pdMS_TO_TICKS(20));
     }
 }
@@ -323,8 +348,7 @@ void setup() {
     pinMode(BuzzerPin, OUTPUT);
     pinMode(ButtonPin, INPUT_PULLUP);
     digitalWrite(BuzzerPin, LOW);
-    require(strlen(COOLMESH_MESH_PASSWORD) >= 8 && strlen(COOLMESH_MESH_PASSWORD) <= 63,
-            "Atur password mesh acak 8-63 karakter di include/secrets.h.");
+    coolmesh::requireMeshPassword();
     stateMutex = xSemaphoreCreateMutex();
     require(stateMutex, "State mutex gagal.");
     doorGraceTimer = xTimerCreate("DoorGrace", pdMS_TO_TICKS(coolmesh::DoorGraceMs),
@@ -370,7 +394,8 @@ void setup() {
     const int channel = WiFi.status() == WL_CONNECTED ? WiFi.channel() : COOLMESH_MESH_CHANNEL;
     Serial.printf("[Mesh] Channel %d; konfigurasi Edge harus sama.\n", channel);
     mesh.setDebugMsgTypes(ERROR | STARTUP);
-    mesh.init("CoolMeshNet", COOLMESH_MESH_PASSWORD, &userScheduler, 5555, WIFI_AP_STA, channel);
+    mesh.init(coolmesh::MeshPrefix, COOLMESH_MESH_PASSWORD, &userScheduler, coolmesh::MeshPort,
+              WIFI_AP_STA, channel);
     if (strlen(COOLMESH_WIFI_SSID)) {
         mesh.stationManual(COOLMESH_WIFI_SSID, COOLMESH_WIFI_PASSWORD);
         mesh.setHostname("CoolMesh-Gateway");
